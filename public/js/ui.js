@@ -146,7 +146,7 @@
     if (ms <= 0) return null;
     const m = Math.ceil(ms / 60000);
     if (m < 60) return t('dur_min', { m });
-    return t('dur_hm', { h: Math.floor(m / 60), m: m % 60 });
+    return m % 60 ? t('dur_hm', { h: Math.floor(m / 60), m: m % 60 }) : t('dur_h', { h: m / 60 });
   }
 
   // ---------- API ----------

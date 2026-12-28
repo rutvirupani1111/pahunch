@@ -25,7 +25,7 @@ h1, h2, h3 { margin: 0; line-height: 1.25; letter-spacing: -.01em; font-weight: 
 h1 { font-size: var(--fs-2xl); }
 h2 { font-size: var(--fs-xl); }
 h3 { font-size: var(--fs-l); }
-p { margin: 0; }
+p, dl { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
 /* A dark haldi ring: at least 3:1 against the paper background and white cards. */
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
@@ -135,6 +135,8 @@ a.card:hover { border-color: var(--line-2); color: inherit; }
 .list { display: grid; gap: 12px; }
 .divlist > * + * { border-top: 1px solid var(--line); }
 .divlist > * { padding: 14px 0; }
+.card.divlist > :first-child { padding-top: 0; }
+.card.divlist > :last-child { padding-bottom: 0; }
 .kv { display: grid; grid-template-columns: minmax(110px, 34%) 1fr; gap: 6px 14px; font-size: var(--fs-s); }
 .kv dt { color: var(--ink-3); }
 .kv dd { margin: 0; }

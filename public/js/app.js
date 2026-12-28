@@ -284,14 +284,19 @@
   function liveRegion(kinds, load, render, opts = {}) {
     const box = h('div', { class: 'live' });
     const reg = { kinds, box, loaded: false, pending: false, busy: false };
+    // Never redraw under someone who is typing or has a small form open; redraw once they are done.
+    const inUse = () => {
+      const active = document.activeElement;
+      return reg.loaded && ((active && box.contains(active) && active.matches('input, textarea, select')) || box.querySelector('.inline-form'));
+    };
     reg.run = async () => {
       if (reg.busy) { reg.pending = true; return; }
-      const active = document.activeElement;
-      if (reg.loaded && active && box.contains(active) && active.matches('input, textarea, select')) { reg.pending = true; return; }
-      if (reg.loaded && box.querySelector('.inline-form')) { reg.pending = true; return; }
+      if (inUse()) { reg.pending = true; return; }
       reg.busy = true;
       try {
         const data = await load();
+        // A form may have opened while this was loading on a slow network.
+        if (inUse()) { reg.pending = true; return; }
         box.replaceChildren(render(data, reg.run));
         reg.loaded = true;
       } catch (err) {
@@ -368,6 +373,11 @@
     S.orgs = d.orgs || [];
     S.unread = d.unread || 0;
     if (S.me && S.me.lang && S.me.lang !== PA.getLang()) PA.setLang(S.me.lang);
+    // Kept on the phone so the app still opens saved pages (a pledge slip) with no signal.
+    try {
+      if (S.me) localStorage.setItem('pa_me', JSON.stringify({ user: S.me, orgs: S.orgs }));
+      else localStorage.removeItem('pa_me');
+    } catch { /* storage full or blocked */ }
   }
 
   function logo() {
@@ -424,7 +434,7 @@
     paintBell();
   }
 
-  window.addEventListener('online', () => { S.online = true; renderShell(); route(); });
+  window.addEventListener('online', async () => { S.online = true; try { await loadMe(); } catch { /* still flaky */ } renderShell(); route(); });
   window.addEventListener('offline', () => { S.online = false; renderShell(); route(); });
 
   // ---------- router ----------
@@ -1872,7 +1882,7 @@
           const note = textarea('note', '', { rows: 2, maxlength: 300, placeholder: t('adm_note_ph') });
           const act = (action, cls) => actBtn(t('adm_' + action), cls, async () => {
             await api('POST', `/api/admin/orgs/${o.id}/${action}`, { note: note.value });
-            toast(t('saved'));
+            toast(t('adm_done_' + action));
             rerun();
           });
           return h('div', { class: 'card stack' },
@@ -1983,7 +1993,7 @@
     }
     await pushForget();
     await api('POST', '/api/auth/signout', {});
-    try { Object.keys(localStorage).filter((k) => k.startsWith('pa_slip_')).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+    try { Object.keys(localStorage).filter((k) => k.startsWith('pa_slip_') || k === 'pa_me').forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
     location.href = '/';
   }
 
@@ -2076,7 +2086,13 @@
 
   // ---------- boot ----------
   async function boot() {
-    try { await loadMe(); } catch (err) { S.me = null; if (err.status === 0) S.online = false; }
+    try { await loadMe(); } catch (err) {
+      S.me = null;
+      if (err.status === 0) {
+        S.online = false;
+        try { const saved = JSON.parse(localStorage.getItem('pa_me') || 'null'); if (saved && saved.user) { S.me = saved.user; S.orgs = saved.orgs || []; } } catch { /* ignore */ }
+      }
+    }
     renderShell();
     route();
     connectLive();
