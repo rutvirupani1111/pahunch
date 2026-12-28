@@ -864,6 +864,25 @@ window.PA_I18N = {
   n_food_missed: ['{dishes} was not picked up before the pickup time ended.', '{dishes} पिकअप का समय खत्म होने से पहले नहीं उठाया गया।', '{dishes} પિકઅપનો સમય પૂરો થાય તે પહેલાં લેવાયું નહીં.'],
   n_food_expired: ['No shelter could take {dishes} in time. Thank you for posting it.', 'कोई शेल्टर समय पर {dishes} नहीं ले पाया। पोस्ट करने के लिए धन्यवाद।', 'કોઈ શેલ્ટર સમયસર {dishes} લઈ શક્યું નહીં. પોસ્ટ કરવા બદલ આભાર.'],
 
+  other_devices_t: ['Other phones and computers', 'दूसरे फ़ोन और कंप्यूटर', 'બીજા ફોન અને કમ્પ્યુટર'],
+  other_devices_sub: ['Lost a phone, or signed in at a friend\'s? Sign out everywhere except here.', 'फ़ोन खो गया, या किसी और के फ़ोन पर साइन इन किया था? यहाँ के अलावा हर जगह से साइन आउट करें।', 'ફોન ખોવાયો, કે કોઈ બીજાના ફોન પર સાઇન ઇન કર્યું હતું? અહીં સિવાય બધે સાઇન આઉટ કરો.'],
+  other_devices_btn: ['Sign out everywhere else', 'बाकी सब जगह से साइन आउट करें', 'બાકી બધે સાઇન આઉટ કરો'],
+  other_devices_done: ['Signed out on {n} other devices', '{n} दूसरे डिवाइस से साइन आउट हो गया', '{n} બીજા ડિવાઇસમાંથી સાઇન આઉટ થયું'],
+  other_devices_done_1: ['Signed out on 1 other device', '1 दूसरे डिवाइस से साइन आउट हो गया', '1 બીજા ડિવાઇસમાંથી સાઇન આઉટ થયું'],
+  other_devices_none: ['You were not signed in anywhere else', 'आप कहीं और साइन इन नहीं थे', 'તમે બીજે ક્યાંય સાઇન ઇન નહોતા'],
+  delete_t: ['Delete your account', 'अपना खाता मिटाएँ', 'તમારું ખાતું કાઢી નાખો'],
+  delete_1: ['Your name, email, phone and password are deleted.', 'आपका नाम, ईमेल, फ़ोन और पासवर्ड मिट जाएँगे।', 'તમારું નામ, ઈમેલ, ફોન અને પાસવર્ડ કાઢી નખાશે.'],
+  delete_2: ['Pledges you have not delivered yet are given back, so others can give instead.', 'जो वादे अभी पूरे नहीं हुए, वे वापस हो जाएँगे, ताकि दूसरे दे सकें।', 'જે વચનો હજી પૂરા નથી થયા તે પાછા થશે, જેથી બીજા આપી શકે.'],
+  delete_3: ['Food posts still waiting for pickup are cancelled.', 'जो खाने की पोस्ट अभी उठाई नहीं गई, वे रद्द हो जाएँगी।', 'જે ભોજનની પોસ્ટ હજી લેવાઈ નથી તે રદ થશે.'],
+  delete_4: ['If you are the only admin of an NGO or team with other people in it, make someone else admin first.', 'अगर आप किसी NGO या टीम के अकेले एडमिन हैं और उसमें दूसरे लोग भी हैं, तो पहले किसी और को एडमिन बनाएँ।', 'જો તમે કોઈ NGO કે ટીમના એકલા એડમિન હો અને તેમાં બીજા લોકો પણ હોય, તો પહેલાં બીજા કોઈને એડમિન બનાવો.'],
+  delete_btn: ['Delete my account', 'मेरा खाता मिटाएँ', 'મારું ખાતું કાઢી નાખો'],
+  delete_confirm: ['Delete your account? This cannot be undone.', 'खाता मिटाएँ? यह वापस नहीं होगा।', 'ખાતું કાઢી નાખવું છે? આ પાછું નહીં થાય.'],
+  e_sole_admin: ['Make someone else an admin of {names} first. Every organisation needs one.', 'पहले {names} में किसी और को एडमिन बनाएँ। हर संस्था में एक एडमिन चाहिए।', 'પહેલાં {names} માં બીજા કોઈને એડમિન બનાવો. દરેક સંસ્થામાં એક એડમિન જોઈએ.'],
+  e_too_many_open: ['You have {max} pledges still to deliver. Deliver or cancel some before you promise more.', 'आपके {max} वादे अभी पूरे होने बाकी हैं। और वादा करने से पहले कुछ पूरे करें या रद्द करें।', 'તમારા {max} વચનો હજી પૂરા કરવાના બાકી છે. વધુ વચન આપતાં પહેલાં થોડા પૂરા કરો કે રદ કરો.'],
+  l_deleted: ['Your account has been deleted.', 'आपका खाता मिटा दिया गया है।', 'તમારું ખાતું કાઢી નાખવામાં આવ્યું છે.'],
+
+  push_failed: ['This phone could not turn on notifications. Your inbox still has every update.', 'इस फ़ोन पर सूचनाएँ चालू नहीं हो पाईं। आपके इनबॉक्स में हर अपडेट है।', 'આ ફોન પર સૂચનાઓ ચાલુ ન થઈ શકી. તમારા ઇનબોક્સમાં દરેક અપડેટ છે.'],
+
   // one of something ("1 pickup", not "1 pickups"); PA.t picks these when the count is 1
   open_tasks_n_1: ['1 pickup needs a volunteer.', '1 पिकअप के लिए वॉलंटियर चाहिए।', '1 પિકઅપ માટે સ્વયંસેવક જોઈએ.'],
   runs_n_1: ['1 pickup done', '1 पिकअप पूरा', '1 પિકઅપ પૂરો'],

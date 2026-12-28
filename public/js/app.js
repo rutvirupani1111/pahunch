@@ -1804,7 +1804,7 @@
       if (cityChanged) connectLive();
     });
     out.append(form);
-    out.append(h('div', { class: 'card langrow' }, h('h2', {}, t('language')), PA.langSwitch(langChanged)));
+    out.append(h('div', { class: 'card pad-l langrow' }, h('h2', {}, t('language')), PA.langSwitch(langChanged)));
     out.append(pushCard());
     if (!me.isDemo) {
       const pw = h('form', { class: 'card pad-l formcard', novalidate: true },
@@ -1821,6 +1821,32 @@
         formError(), h('div', { class: 'btns' }, h('button', { class: 'btn', type: 'submit' }, t('make_new_code'))), rcHolder);
       onSubmit(rc, async (v) => { const r = await api('POST', '/api/auth/recovery', v); rc.querySelector('[name=current]').value = ''; rcHolder.replaceChildren(recoveryBlock(r.recoveryCode)); });
       out.append(rc);
+      // Other phones and computers: one tap signs them all out, this one stays signed in.
+      out.append(h('section', { class: 'card pad-l stack' }, h('h2', {}, t('other_devices_t')), h('p', { class: 'small muted' }, t('other_devices_sub')),
+        h('div', { class: 'btns' }, actBtn(t('other_devices_btn'), '', async () => {
+          const r = await api('POST', '/api/auth/signout-others', {});
+          toast(r.signedOut ? t('other_devices_done', { n: fmtNum(r.signedOut) }) : t('other_devices_none'));
+        }))));
+      // Delete account: says what happens first, asks for the password, and asks once more.
+      const del = h('form', { class: 'card pad-l formcard danger-zone', novalidate: true },
+        h('h2', {}, t('delete_t')),
+        h('ul', { class: 'small muted plain' }, h('li', {}, t('delete_1')), h('li', {}, t('delete_2')), h('li', {}, t('delete_3')), h('li', {}, t('delete_4'))),
+        field(t('current_password'), input('password', '', { type: 'password', autocomplete: 'current-password' })),
+        formError(), h('div', { class: 'btns' }, h('button', { class: 'btn danger', type: 'submit' }, t('delete_btn'))));
+      onSubmit(del, async (v) => {
+        if (!v.password) throw { code: 'invalid', data: { field: 'password', reason: 'required' } };
+        if (!confirm(t('delete_confirm'))) return;
+        try {
+          await api('POST', '/api/me/delete', { password: v.password });
+        } catch (err) {
+          if (err.code === 'sole_admin') err.data.names = (err.data.orgs || []).map((o) => o.name).join(', ');
+          throw err;
+        }
+        await pushForget();
+        try { Object.keys(localStorage).filter((k) => k.startsWith('pa_')).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+        location.href = '/?deleted=1';
+      });
+      out.append(del);
     }
     out.append(h('div', { class: 'btns' }, actBtn(me.isDemo ? t('leave_demo') : t('sign_out'), 'danger', leaveOrSignOut)));
     return out;
@@ -2018,7 +2044,11 @@
           btn = actBtn(t('push_turn_on'), 'primary sm', async () => {
             const asked = await Notification.requestPermission();
             if (asked !== 'granted') { toast(t('push_denied'), 'bad'); paint(); return; }
-            const fresh = sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
+            let fresh = sub;
+            if (!fresh) {
+              // Some phones have no push service (or it is switched off); say so in plain words.
+              try { fresh = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }); } catch { toast(t('push_failed'), 'bad'); return; }
+            }
             const j = fresh.toJSON();
             await api('POST', '/api/push/subscribe', { endpoint: j.endpoint, keys: j.keys });
             localStorage.setItem('pa_push_uid', S.me.id);
@@ -2027,7 +2057,7 @@
             paint();
           });
         }
-        box.replaceChildren(h('section', { class: 'card stack' },
+        box.replaceChildren(h('section', { class: 'card pad-l stack' },
           h('div', { class: 'row' }, icon('bell'), h('h2', { class: 'grow' }, t('push_t')), on ? h('span', { class: 'chip ok' }, t('push_on_chip')) : null),
           h('p', { class: 'small muted' }, on ? t('push_is_on') : perm === 'denied' ? t('push_denied') : t('push_sub')),
           btn ? h('div', { class: 'btns' }, btn) : null));

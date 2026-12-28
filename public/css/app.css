@@ -423,3 +423,5 @@ html[lang="hi"] .hero h1, html[lang="gu"] .hero h1 { line-height: 1.32; letter-s
 .pwbtn { position: absolute; right: 2px; top: 2px; bottom: 2px; min-width: 72px; border: 0; border-radius: 8px; background: transparent; color: var(--brand); font-weight: 600; font-size: var(--fs-s); cursor: pointer; }
 .pwbtn:hover { background: var(--brand-soft); }
 .card h2 + .steps.numbered { margin-top: 18px; }
+.plain { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.danger-zone { border-color: #f2c4bf; }
