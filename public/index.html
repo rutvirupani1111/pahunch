@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pahunch: exact needs and surplus food, with proof</title>
+<meta name="description" content="Schools and shelters post exactly what they need. You give that and get a photo when it arrives. Extra food from caterers reaches a verified shelter while it is fresh.">
+<meta property="og:title" content="Pahunch: exact needs and surplus food, with proof">
+<meta property="og:description" content="Give what is needed. Move extra food fast. See where it reached.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://pahunch.rutvi-rupani-2024.workers.dev/">
+<meta name="theme-color" content="#0b5d4f">
+<link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/css/app.css?v=3">
+<script src="/js/i18n.js?v=1" defer></script>
+<script src="/js/ui.js?v=1" defer></script>
+<script src="/js/site.js?v=1" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-top">
+  <div class="in">
+    <a class="brand" href="/" aria-label="Pahunch home"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#0b5d4f"/><path d="M8 22.5c0-6.9 5.1-12 11.5-12" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><circle cx="22.5" cy="10.5" r="3.4" fill="#f2b51d"/></svg><span>Pahunch</span></a>
+    <span class="spacer"></span>
+    <span id="langs"></span>
+    <a class="btn sm primary" href="/app#/" data-t="l_open_app">Open the app</a>
+  </div>
+</header>
+<main id="main" class="site" tabindex="-1">
+  <section class="site-wrap hero">
+    <div class="hero-grid">
+      <div>
+        <h1 data-t="l_h1">Give what is needed. Move extra food fast. See where it reached.</h1>
+        <p class="lead" data-t="l_lead">Schools and shelters post exactly what they need. You give that, and get a photo when it arrives. Caterers post extra food, and a verified shelter nearby sends a volunteer while it is fresh.</p>
+        <div class="btns">
+          <a class="btn primary" href="/app#/needs" data-t="l_browse">See what NGOs need</a>
+          <a class="btn food" href="/app#/food/new" data-t="post_food">Post extra food</a>
+          <a class="btn" href="/app#/demo" data-t="try_demo">Try the demo</a>
+        </div>
+        <p class="small muted mt" data-t="l_free">Free for NGOs, donors and volunteers.</p>
+      </div>
+      <div class="mock" aria-label="Example screens">
+        <div class="row between"><span class="kicker" data-t="l_mock_head">Extra food near you</span><span class="chip">Example</span></div>
+        <div class="card ncard fcard">
+          <div class="row between wrap"><span class="small muted">Shree Ganesh Caterers</span><span class="chip info" data-t="fs_moving">On the way</span></div>
+          <div class="t" data-t="l_mock_dish">Veg pulao, dal, roti</div>
+          <div class="small muted" data-t="l_mock_qty">80 plates · Andheri West</div>
+          <ol class="steps mt">
+            <li class="done"><span class="mk"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17 19 7"/></svg></span><b data-t="step_posted">Posted</b></li>
+            <li class="done"><span class="mk"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17 19 7"/></svg></span><b>Asha Ghar Night Shelter</b></li>
+            <li class="now"><span class="mk"></span><b data-t="step_vol_wait">Volunteer on the way</b></li>
+          </ol>
+        </div>
+        <div class="card ncard">
+          <div class="org small muted"><span data-t="l_mock_need_org">Village school, Wada, Palghar</span><span class="chip ok" data-t="verified">Verified</span></div>
+          <div class="t" data-t="l_mock_need">School bags, class 5</div>
+          <div class="bar" role="img" aria-label="4 received and 3 promised out of 12"><i class="p" id="mp"></i><i class="r" id="mr"></i></div>
+          <div class="small muted">4 / 12</div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section class="site-wrap paths">
+    <div class="path haldi">
+      <div class="dot"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6zM8.5 12l2.5 2.5 4.5-5"/></svg></div>
+      <h2 data-t="l_for_ngo_t">For NGOs, schools and shelters</h2>
+      <ul><li data-t="l_for_ngo_1">Post exact needs: item, size, quantity, by when</li><li data-t="l_for_ngo_2">Claim extra food near you and send a volunteer</li><li data-t="l_for_ngo_3">Impact report and CSV for donors and CSR teams</li></ul>
+      <a class="btn" href="/app#/signup?next=%23%2Forg%2Fnew%2Fngo" data-t="register_ngo">Register your NGO</a>
+    </div>
+    <div class="path">
+      <div class="dot"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8 12 4l8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/></svg></div>
+      <h2 data-t="l_for_donor_t">For donors and companies</h2>
+      <ul><li data-t="l_for_donor_1">Give one item or all of it, drop off or courier</li><li data-t="l_for_donor_2">Get a pledge slip and a proof photo</li><li data-t="l_for_donor_3">Give as a team, get one combined report</li></ul>
+      <a class="btn" href="/app#/needs" data-t="l_browse">See what NGOs need</a>
+    </div>
+    <div class="path foodish">
+      <div class="dot"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11h18a9 9 0 0 1-18 0zM8 8c0-2 2-2 2-4M12 8c0-2 2-2 2-4M7 20h10"/></svg></div>
+      <h2 data-t="l_for_food_t">For caterers, halls and hosts</h2>
+      <ul><li data-t="l_for_food_1">Post extra food in about a minute</li><li data-t="l_for_food_2">A verified shelter nearby claims it</li><li data-t="l_for_food_3">Follow every step until it is served</li></ul>
+      <a class="btn" href="/app#/food/new" data-t="post_food">Post extra food</a>
+    </div>
+  </section>
+  <section class="band">
+    <div class="site-wrap">
+      <h2 data-t="l_how_t">How it works</h2>
+      <div class="cols">
+        <div><h3 data-t="l_how_needs">Exact needs, with proof</h3><ol><li data-t="l_how_n1">A school posts: 12 school bags, class 5, Wada.</li><li data-t="l_how_n2">You pledge 4 and drop them off or send them by courier.</li><li data-t="l_how_n3">The school marks them received and adds a photo for you.</li></ol></div>
+        <div><h3 data-t="l_how_food">Extra food, while it is fresh</h3><ol><li data-t="l_how_f1">A caterer posts: 80 plates, Andheri West, pickup by 11:30 pm.</li><li data-t="l_how_f2">A verified shelter nearby claims what it can serve.</li><li data-t="l_how_f3">Their volunteer picks it up and marks how many people ate.</li></ol></div>
+      </div>
+    </div>
+  </section>
+  <section class="site-wrap trust">
+    <div><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 10 17 19 7"/></svg><p><b data-t="l_trust_1_t">No money goes through Pahunch</b><br><span class="small muted" data-t="l_trust_1">People give goods and food. Gifts of goods do not get 80G tax receipts.</span></p></div>
+    <div><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6zM8.5 12l2.5 2.5 4.5-5"/></svg><p><b data-t="l_trust_2_t">NGOs are checked</b><br><span class="small muted" data-t="l_trust_2">Every NGO is checked before it can take food pickups. Unchecked ones are clearly marked.</span></p></div>
+    <div><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-8-4.5-8-10.5A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 8 2.5C20 15.5 12 20 12 20z"/></svg><p><b data-t="l_trust_3_t">Children are protected</b><br><span class="small muted" data-t="l_trust_3">Proof photos show items and hands, not children's faces, unless a guardian agreed.</span></p></div>
+  </section>
+</main>
+<footer class="foot"><div class="site-wrap in"><span>Pahunch</span><span><a href="/app#/demo" data-t="try_demo">Try the demo</a> · <a href="/app#/signin" data-t="sign_in">Sign in</a></span></div></footer>
+</body>
+</html>

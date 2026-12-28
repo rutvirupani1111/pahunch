@@ -1,0 +1,40 @@
+{
+  // Pahunch on Cloudflare Workers (free plan). Static pages in public/, the API in src/worker.js.
+  "name": "pahunch",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page",
+    // Pages, scripts and images never run the Worker. Only these addresses do.
+    "run_worker_first": ["/api/*", "/n/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "HUB", "class_name": "Hub" },
+      { "name": "VAULT", "class_name": "Vault" },
+      { "name": "HASHER", "class_name": "Hasher" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Hub", "Vault", "Hasher"] }
+  ],
+  // Per-location flood guard for every /api/ request (Cloudflare's rate limiting binding, free plan).
+  // Sign-in, sign-up, pledge, food, photo, demo and AI limits that must hold everywhere are kept in Neon.
+  "unsafe": {
+    "bindings": [
+      { "name": "FLOOD", "type": "ratelimit", "namespace_id": "7352", "simple": { "limit": 600, "period": 60 } }
+    ]
+  },
+  "vars": {
+    "APP_ORIGIN": "https://pahunch.rutvi-rupani-2024.workers.dev"
+  },
+  "observability": { "enabled": true }
+  // Secrets (never in this file): DATABASE_URL (Neon, role pahunch_app), GEMINI_API_KEY, IP_SALT.
+  // Set with: npx wrangler@4.20.0 secret put NAME
+}
