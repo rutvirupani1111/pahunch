@@ -489,7 +489,7 @@ async function deleteMe(c) {
      from members m join orgs o on o.id = m.org_id where m.user_id = $1 and m.role = 'admin'`, [user.id]);
   const blocked = adminOf.filter((o) => num(o.admins) === 1 && num(o.people) > 1);
   if (blocked.length) {
-    throw conflict('sole_admin', `Make someone else an admin of ${blocked.map((o) => o.name).join(', ')} first. Every organisation needs one.`, { orgs: blocked.map((o) => ({ id: o.id, name: o.name })) });
+    throw conflict('sole_admin', `Make someone else an admin of ${blocked.map((o) => o.name).join(', ')} first. Every organisation needs one.`, { orgs: blocked.map((o) => ({ id: o.id, name: o.name })), names: blocked.map((o) => o.name).join(', ') });
   }
   const alone = adminOf.filter((o) => num(o.people) === 1).map((o) => o.id);
   await c.db().tx([
