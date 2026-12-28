@@ -147,7 +147,7 @@ class Ctx {
     this.env = env;
     this.exec = exec;
     this.url = new URL(request.url);
-    this.ip = request.headers.get('cf-connecting-ip') || '0.0.0.0';
+    this.ip = ipPrefix(request.headers.get('cf-connecting-ip') || '0.0.0.0');
     this._db = null;
     this._session = undefined;
     this.cookies = [];
@@ -205,6 +205,17 @@ class Ctx {
     const stub = this.env.HUB.get(this.env.HUB.idFromName('hub'));
     this.after(stub.fetch('https://hub/publish', { method: 'POST', body: JSON.stringify({ tags: list, event }), headers: { 'Content-Type': 'application/json' } }));
   }
+}
+
+// Limits count an IPv6 address by its /64 network: one phone or home line gets a whole /64, so counting
+// single addresses would let one person rotate through millions of them.
+function ipPrefix(ip) {
+  if (!ip.includes(':') || ip.includes('.')) return ip;
+  const [head, tail] = ip.toLowerCase().split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail === undefined ? [] : (tail ? tail.split(':') : []);
+  const full = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '') || '0').join(':') + '::/64';
 }
 
 async function serverKey(env, purpose) {
@@ -279,6 +290,7 @@ function housekeeping(c) {
     [`delete from invites where expires_at < now() - interval '30 days'`],
   ]));
   c.after(wipeOldDemos(c));
+  wakeClockAt(c, Date.now() + 60000, true); // starts the food sweep again if it ever stopped
 }
 
 // ---------- JSON shapes ----------
@@ -641,7 +653,7 @@ async function createOrg(c) {
   const earlier = await c.db().one(same, [user.id, kind, f.name]);
   if (earlier) return json({ org: orgFull(earlier), duplicate: true });
   const limits = [[bucket(user, 'org'), 86400, 5]];
-  if (!isDemo(user)) limits.push(['org:ip:' + await c.ipKey(), 86400, 30]);
+  limits.push(['org:ip:' + await c.ipKey(), 86400, 30]); // demo visitors too, so new demos do not reset it
   await c.limit(limits);
   const id = randomId('o');
   const base = slugify(f.name) || (kind === 'ngo' ? 'ngo' : 'team');
@@ -1110,7 +1122,7 @@ async function createPledge(c, [needId]) {
   const earlier = await c.db().one(same, sameArgs);
   if (earlier) return json({ pledge: pledgeJson(earlier), duplicate: true });
   const limits = [[bucket(user, 'pledge'), 86400, 30]];
-  if (!isDemo(user)) limits.push(['pledge:ip:' + await c.ipKey(), 86400, 200]);
+  limits.push(['pledge:ip:' + await c.ipKey(), 86400, 200]); // demo visitors too, so new demos do not reset it
   await c.limit(limits);
   const open = await c.db().one(`select count(*)::int as n from pledges where donor_id = $1 and status = 'pledged'`, [user.id]);
   if (num(open.n) >= OPEN_PLEDGES_PER_DONOR) {
@@ -1269,7 +1281,6 @@ async function uploadPhoto(c) {
   const refType = oneOf(q.get('refType'), 'refType', ['pledge', 'need', 'pickup', 'delivery']);
   const refId = String(q.get('refId') || '');
   if (q.get('consent') !== '1') throw new ApiError(400, 'consent', 'Please confirm the photo shows no child\'s face, or that you have consent.', { field: 'consent' });
-  const isPublic = q.get('public') === '1';
   const mime = (c.request.headers.get('content-type') || '').split(';')[0].trim();
   if (!PHOTO_TYPES.includes(mime)) throw new ApiError(415, 'bad_photo', 'Send a JPG, PNG or WebP photo.');
 
@@ -1299,18 +1310,24 @@ async function uploadPhoto(c) {
     volunteerId = k.volunteer_id;
   }
   const m = await c.db().one('select role from members where org_id = $1 and user_id = $2', [orgId, user.id]);
-  const allowed = (m && (m.role === 'admin' || m.role === 'staff')) || ((refType === 'pickup' || refType === 'delivery') && volunteerId === user.id);
+  const staff = Boolean(m && (m.role === 'admin' || m.role === 'staff'));
+  const allowed = staff || ((refType === 'pickup' || refType === 'delivery') && volunteerId === user.id);
   if (!allowed) throw forbidden('Only the NGO team can add photos here.');
+  // Photos are private unless the NGO's admin or staff choose to show one; a volunteer's photo stays private.
+  const isPublic = staff && q.get('public') === '1';
 
   const count = await c.db().one('select count(*)::int as n from photos where ref_type = $1 and ref_id = $2', [refType, refId]);
   if (num(count.n) >= PHOTOS_PER_ITEM) throw conflict('too_many_photos', `You can add up to ${PHOTOS_PER_ITEM} photos here. Remove one first.`);
   const limits = [[bucket(user, 'photo'), 86400, isDemo(user) ? 15 : 60]];
-  if (!isDemo(user)) limits.push(['photo:ip:' + await c.ipKey(), 86400, 120]);
+  limits.push(['photo:ip:' + await c.ipKey(), 86400, 120]); // demo visitors too, so new demos do not reset it
   await c.limit(limits);
 
   const raw = await readCapped(c.request, MAX_PHOTO);
   const bytes = magicOk(raw, mime) ? cleanImage(raw, mime) : null;
   if (!bytes) throw new ApiError(415, 'bad_photo', 'This file is not a photo we can use. Send a JPG, PNG or WebP photo.');
+  // Stored bytes per day, so photo space cannot be filled from one account or one address.
+  const kb = Math.ceil(bytes.length / 1024);
+  await c.limit([[bucket(user, 'photo_kb'), 86400, isDemo(user) ? 8000 : 40000, kb], ['photo_kb:ip:' + await c.ipKey(), 86400, 80000, kb]]);
   // The same file sent twice for the same item (a double tap, or a retry on a slow network) is kept once.
   const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((x) => x.toString(16).padStart(2, '0')).join('');
   const sameFile = () => c.db().one('select * from photos where ref_type = $1 and ref_id = $2 and sha = $3', [refType, refId, sha]);
@@ -1392,25 +1409,74 @@ async function deletePhoto(c, [photoId]) {
 
 // Pickups whose window and grace time have passed without a pickup become "missed".
 // It runs as the first statement of the same database request as the read that follows, so the read
-// already sees the result and no extra round trip is spent.
-const SWEEP_SQL = `update food_pickups k set status = 'missed' from food_posts f
-  where k.post_id = f.id and k.space = $1 and k.status in ('claimed', 'on_way') and f.pickup_by + interval '${GRACE_MIN} minutes' < now()
-  returning k.id, k.post_id, k.org_id, k.volunteer_id, f.donor_id, f.city_slug, f.dishes`;
+// already sees the result and no extra round trip is spent. The Clock below also runs it for every
+// space at the moment a window closes, so nobody has to open the app for it to happen.
+const sweepSql = (where) => `update food_pickups k set status = 'missed' from food_posts f
+  where k.post_id = f.id and ${where} and k.status in ('claimed', 'on_way') and f.pickup_by + interval '${GRACE_MIN} minutes' < now()
+  returning k.id, k.space, k.post_id, k.org_id, k.volunteer_id, f.donor_id, f.city_slug, f.dishes`;
 // Posts whose time is over are closed once: if nothing was picked up, the donor is told plainly that no
 // one could take it, so they are not left waiting.
-const EXPIRE_SQL = `update food_posts f set outcome_sent = true
-  where f.space = $1 and f.status = 'open' and not f.outcome_sent and f.pickup_by + interval '${GRACE_MIN} minutes' < now()
-  returning f.id, f.donor_id, f.dishes, f.city_slug,
+const expireSql = (where) => `update food_posts f set outcome_sent = true
+  where ${where} and f.status = 'open' and not f.outcome_sent and f.pickup_by + interval '${GRACE_MIN} minutes' < now()
+  returning f.id, f.space, f.donor_id, f.dishes, f.city_slug,
     exists (select 1 from food_pickups k where k.post_id = f.id and k.status in ('picked_up', 'delivered')) as moved`;
-function sweptPublish(c, space, rows, expired = []) {
+const SWEEP_SQL = sweepSql('k.space = $1');
+const EXPIRE_SQL = expireSql('f.space = $1');
+function sweptPublish(c, rows, expired = []) {
   for (const r of rows) {
-    c.publish(['o:' + r.org_id, 'u:' + r.donor_id, `c:${space}:${r.city_slug}`], { t: 'food', id: r.post_id });
-    notifyOrg(c, null, r.org_id, ['admin', 'staff'], 'food_missed', { dishes: r.dishes }, `#/food/${r.post_id}`);
+    c.publish(['o:' + r.org_id, 'u:' + r.donor_id, `c:${r.space}:${r.city_slug}`], { t: 'food', id: r.post_id });
+    // The volunteer is told once, directly, even when they are also the NGO's admin or staff.
+    notifyOrg(c, r.volunteer_id, r.org_id, ['admin', 'staff'], 'food_missed', { dishes: r.dishes }, `#/food/${r.post_id}`);
     if (r.volunteer_id) notifyUsers(c, null, [r.volunteer_id], 'food_missed', { dishes: r.dishes }, `#/food/${r.post_id}`);
   }
   for (const f of expired) {
     if (!f.moved) notifyUsers(c, null, [f.donor_id], 'food_expired', { dishes: f.dishes }, `#/food/${f.id}`);
-    c.publish(['u:' + f.donor_id, `c:${space}:${f.city_slug}`], { t: 'food', id: f.id });
+    c.publish(['u:' + f.donor_id, `c:${f.space}:${f.city_slug}`], { t: 'food', id: f.id });
+  }
+}
+
+// When the next food window closes, plus its grace time, as epoch milliseconds (null when none is open).
+const NEXT_DUE_SQL = `select (extract(epoch from min(pickup_by) + interval '${GRACE_MIN} minutes') * 1000)::bigint as at
+  from food_posts where status = 'open' and not outcome_sent`;
+
+// Asks the Clock to run the food sweep at this time (epoch ms) or earlier; with ifIdle, only when it has
+// nothing set. Never blocks the request.
+function wakeClockAt(c, at, ifIdle = false) {
+  if (!c.env.CLOCK) return;
+  const stub = c.env.CLOCK.get(c.env.CLOCK.idFromName('clock'));
+  c.after(stub.fetch('https://clock/at', { method: 'POST', body: JSON.stringify({ at, ifIdle }), headers: { 'Content-Type': 'application/json' } }));
+}
+
+// One Durable Object alarm that fires when the earliest open food window closes. It marks pickups nobody
+// collected as missed and tells donors whose food no one could take, in every space, then sets itself for
+// the next window. The database only wakes when something is due. Only the Worker can reach it.
+export class Clock {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+
+  async fetch(request) {
+    let body = {};
+    try { body = await request.json(); } catch { /* bad body */ }
+    const at = Number(body.at);
+    if (Number.isFinite(at) && at > 0) {
+      const current = await this.ctx.storage.getAlarm();
+      const want = Math.max(at, Date.now() + 5000);
+      if (current === null || (!body.ifIdle && want < current)) await this.ctx.storage.setAlarm(want);
+    }
+    return new Response(null, { status: 204 });
+  }
+
+  async alarm() {
+    const pending = [];
+    const c = new Ctx(new Request('https://clock/sweep', { method: 'POST' }), this.env, { waitUntil: (p) => pending.push(p) });
+    const [swept, expired, next] = await c.db().tx([[sweepSql('true')], [expireSql('true')], [NEXT_DUE_SQL]]);
+    sweptPublish(c, swept, expired);
+    // Messages are sent before the alarm ends; each one may start more work (a live nudge, a push).
+    while (pending.length) await Promise.allSettled(pending.splice(0));
+    const at = next[0] && next[0].at ? Number(next[0].at) : 0;
+    if (at) await this.ctx.storage.setAlarm(Math.max(at + 5000, Date.now() + 30000));
   }
 }
 
@@ -1465,7 +1531,7 @@ async function createFood(c) {
   const earlier = await c.db().one(same, sameArgs);
   if (earlier) return json({ food: foodJson(earlier, [], { full: true, viewer: user }), duplicate: true });
   const limits = [[bucket(user, 'food'), 86400, 10]];
-  if (!isDemo(user)) limits.push(['food:ip:' + await c.ipKey(), 86400, 40]);
+  limits.push(['food:ip:' + await c.ipKey(), 86400, 40]); // demo visitors too, so new demos do not reset it
   await c.limit(limits);
   const id = randomId('f');
   const slug = citySlug(city);
@@ -1496,6 +1562,7 @@ async function createFood(c) {
     await pushTo(c, recips.map((r) => r.user_id), 'food_new');
   })());
   c.publish([`c:${user.space}:${slug}`], { t: 'food', id });
+  wakeClockAt(c, pickupBy.getTime() + GRACE_MIN * 60000 + 5000);
   return json({ food: foodJson(rows[0], [], { full: true, viewer: user }) }, 201);
 }
 
@@ -1515,7 +1582,7 @@ async function getFood(c, [postId]) {
     [`${PICKUP_SELECT} where k.post_id = $1 order by k.created_at`, [postId]],
     ['select org_id, role from members where user_id = $1', [user.id]],
   ]);
-  sweptPublish(c, user.space, swept, expired);
+  sweptPublish(c, swept, expired);
   const roleIn = new Map(myOrgs.map((m) => [m.org_id, m.role]));
   const claimer = pickups.some((p) => roleIn.has(p.org_id) && p.status !== 'cancelled');
   const isVolunteer = pickups.some((p) => p.volunteer_id === user.id);
@@ -1538,7 +1605,7 @@ async function myFood(c) {
     [`select * from food_posts where donor_id = $1 and ($2::timestamptz is null or (created_at, id) < ($2::timestamptz, $3))
       order by created_at desc, id desc limit ${PAGE + 1}`, [user.id, cur ? cur.at : null, cur ? cur.id : '']],
   ]);
-  sweptPublish(c, user.space, swept, expired);
+  sweptPublish(c, swept, expired);
   const list = rows.slice(0, PAGE);
   const map = await pickupsFor(c, list.map((r) => r.id));
   return json({ posts: list.map((r) => foodJson(r, map.get(r.id) || [], { full: true, viewer: user })), cursor: nextCursor(rows) });
@@ -1548,13 +1615,13 @@ async function cancelFood(c, [postId]) {
   const { post, user } = await foodAccess(c, postId);
   if (post.donor_id !== user.id) throw forbidden('Only the person who posted this food can cancel it.');
   if (post.status !== 'open') return json({ ok: true, already: true });
-  const [moving] = await c.db().tx([
-    [`select count(*)::int as n from food_pickups where post_id = $1 and status in ('picked_up', 'delivered')`, [postId]],
-  ]);
-  const someTaken = num(moving[0] && moving[0].n) > 0;
+  // One transaction: claims not yet picked up are cancelled first, then the post closes. If some food was
+  // already picked up (even by a volunteer at this same moment), the post stays so that delivery can finish.
   const [cancelled] = await c.db().tx([
     [`update food_pickups set status = 'cancelled' where post_id = $1 and status in ('claimed', 'on_way') returning id, org_id, volunteer_id`, [postId]],
-    [someTaken ? `update food_posts set remaining = 0 where id = $1` : `update food_posts set status = 'cancelled', remaining = 0 where id = $1`, [postId]],
+    [`update food_posts f set remaining = 0,
+        status = case when exists (select 1 from food_pickups k where k.post_id = f.id and k.status in ('picked_up', 'delivered')) then f.status else 'cancelled' end
+      where id = $1`, [postId]],
   ]);
   for (const k of cancelled) {
     notifyOrg(c, user.id, k.org_id, ['admin', 'staff'], 'food_cancelled', { donor: post.donor_name, dishes: post.dishes }, `#/food/${postId}`);
@@ -1574,7 +1641,7 @@ async function orgFood(c, [orgId]) {
     [`select f.*, k.id as k_id from food_pickups k join food_posts f on f.id = k.post_id where k.org_id = $1 and k.status in ('claimed', 'on_way', 'picked_up') order by f.pickup_by asc limit 50`, [orgId]],
     [`select f.*, k.id as k_id from food_pickups k join food_posts f on f.id = k.post_id where k.org_id = $1 and k.status in ('delivered', 'missed', 'cancelled') order by k.created_at desc limit 20`, [orgId]],
   ]);
-  sweptPublish(c, org.space, swept, expired);
+  sweptPublish(c, swept, expired);
   const ids = [...new Set([...nearby, ...active, ...recent].map((r) => r.id))];
   const map = await pickupsFor(c, ids);
   const user = await c.user();
@@ -1589,7 +1656,8 @@ async function orgFood(c, [orgId]) {
     org: { id: org.id, status: org.status, acceptsCooked: org.accepts_cooked, capPlates: num(org.cap_plates), capKg: num(org.cap_kg), city: org.city, myRole: org.my_role },
     nearby: nearby.map((r) => shape(r, false)),
     active: active.map((r) => shape(r, true)),
-    recent: recent.map((r) => shape(r, true)),
+    // A claim this NGO cancelled no longer shows the donor's address and phone.
+    recent: recent.map((r) => shape(r, (map.get(r.id) || []).some((p) => p.org_id === orgId && p.status !== 'cancelled'))),
   });
 }
 
@@ -1738,6 +1806,10 @@ async function delivered(c, [pickupId]) {
   if (k.volunteer_id !== user.id && !staff) throw forbidden('Only the volunteer on this pickup can mark it.');
   const b = await c.body();
   const people = int(b.peopleServed, 'peopleServed', 1, 20000);
+  // Impact reports add these numbers up, so they must be possible: about one person per plate (a plate can
+  // be shared, so up to 3) and up to 10 meals per kg.
+  const most = Math.max(1, num(k.qty) * (k.unit === 'kg' ? 10 : 3));
+  if (people > most) throw new ApiError(400, 'invalid', `This food can feed up to ${most} people. Check the number.`, { field: 'peopleServed', reason: 'too_many', max: most });
   const note = text(b.note, 'note', { max: 200 });
   const rows = await c.db().query(
     `update food_pickups set status = 'delivered', delivered_at = now(), people_served = $2, note = case when $3 = '' then note else $3 end
@@ -1763,7 +1835,7 @@ async function myTasks(c) {
     [`select f.*, k.id as k_id from food_pickups k join food_posts f on f.id = k.post_id where k.volunteer_id = $1 and k.status in ('on_way', 'picked_up') order by f.pickup_by asc limit 10`, [user.id]],
     [`select f.*, k.id as k_id from food_pickups k join food_posts f on f.id = k.post_id where k.volunteer_id = $1 and k.status in ('delivered', 'missed', 'cancelled') order by k.created_at desc limit 10`, [user.id]],
   ]);
-  sweptPublish(c, user.space, swept, expired);
+  sweptPublish(c, swept, expired);
   const ids = [...new Set([...open, ...mine, ...done].map((r) => r.id))];
   const map = await pickupsFor(c, ids);
   const shape = (r, full) => {
@@ -1953,14 +2025,14 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
 
-function busyPage() {
+function busyPage(status = 503, wait = 30) {
   const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
     + '<title>Pahunch</title><link rel="stylesheet" href="/css/app.css"></head><body><main class="wrap"><h1>Please try again in a minute</h1>'
     + '<p>We could not load this page just now.</p><p><a class="btn" href="">Try again</a></p></main></body></html>';
   return new Response(html, {
-    status: 503,
+    status,
     headers: {
-      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '30', 'X-Content-Type-Options': 'nosniff',
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': String(wait), 'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Strict-Transport-Security': 'max-age=31536000',
       'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
     },
@@ -2134,7 +2206,7 @@ async function aiNeed(c) {
   // text cannot pretend to end early and add its own instructions.
   const sentence = text(String(b.text ?? '').replace(/<{3,}|>{3,}/g, ' '), 'text', { min: 3, max: 300 });
   const limits = [[bucket(user, 'ai'), 86400, isDemo(user) ? 5 : 20], ['ai:all', 86400, 1200]];
-  if (!isDemo(user)) limits.push(['ai:ip:' + await c.ipKey(), 86400, 40]);
+  limits.push(['ai:ip:' + await c.ipKey(), 86400, 40]); // demo visitors too, so new demos do not reset it
   await c.limit(limits);
   const out = await parseNeed(c.env, sentence);
   return json(out);
@@ -2171,6 +2243,7 @@ async function demoStart(c) {
     c.after(c.db().query('delete from sessions where id_hash = $1', [s.hash]));
   }
   await createSession(c, seed.users[role], 1);
+  wakeClockAt(c, Date.now() + 60000); // the sample space has a food window that closes soon
   return json({ ok: true, role }, 201);
 }
 
@@ -2334,7 +2407,16 @@ export default {
     const path = c.url.pathname;
     try {
       const ngo = path.match(/^\/n\/([a-z0-9-]{3,70})\/?$/);
-      if (ngo && request.method === 'GET') return await ngoPage(c, [ngo[1]]);
+      if (ngo && request.method === 'GET') {
+        // Each NGO page reads the database, so it shares the per-address flood guard with the API.
+        try {
+          await flood(c);
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 429) return busyPage(429, err.extra.wait || 60);
+          throw err;
+        }
+        return await ngoPage(c, [ngo[1]]);
+      }
       if (path === '/app' && request.method === 'GET') return env.ASSETS.fetch(new Request(new URL('/app', c.url), request));
       if (!path.startsWith('/api/')) return env.ASSETS.fetch(request);
       await flood(c);

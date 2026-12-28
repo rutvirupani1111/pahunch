@@ -71,6 +71,7 @@ Demo data is invented, marked as a demo on every screen, never mixed with real d
   - `Vault` keeps photo bytes, one per organisation.
   - `Hasher` runs scrypt for passwords.
   - `Limiter` counts API requests per address.
+  - `Clock` sets an alarm for when the next food window closes, marks missed pickups and tells donors when no one could take their food, even if nobody has the app open.
 - **Web push** with VAPID (`src/push.js`). A push carries no message; the phone fetches the newest inbox item through the signed-in API.
 - **Gemini** (optional) fills the post-a-need form from one sentence. The sentence is treated as data, calls are limited per person and per address, and without a key the form works as normal and says so.
 - Every row belongs to a space (`main`, or one space per demo visitor).
@@ -81,7 +82,7 @@ You need a free Cloudflare account and a free Neon project.
 
 1. In Neon, run `migrations/001_init.sql` as the database owner.
 2. Create the app's login role as the owner: `create role pahunch_app with login password '<a long random password>';`
-3. Run `002_app_role_grants.sql`, `003_hardening.sql` and `004_push.sql`, in that order, as the owner.
+3. Run `002_app_role_grants.sql`, `003_hardening.sql`, `004_push.sql` and `005_app_role_guards.sql`, in that order, as the owner.
 4. In `wrangler.jsonc`, set `APP_ORIGIN` to your Worker's address. Change the `connect-src` address in `public/_headers` to match.
 5. Deploy: `npx wrangler@4.20.0 deploy`
 6. Set the secrets with `npx wrangler@4.20.0 secret put <NAME>`:

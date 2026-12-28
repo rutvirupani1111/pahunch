@@ -19,13 +19,16 @@
       { "name": "HUB", "class_name": "Hub" },
       { "name": "VAULT", "class_name": "Vault" },
       { "name": "HASHER", "class_name": "Hasher" },
-      // Flood guard for every /api/ request, per address (src/limiter.js).
-      { "name": "LIMITER", "class_name": "Limiter" }
+      // Flood guard for every /api/ request and NGO page, per address (src/limiter.js).
+      { "name": "LIMITER", "class_name": "Limiter" },
+      // Alarm that marks missed pickups and closes expired food posts on time (Clock in src/worker.js).
+      { "name": "CLOCK", "class_name": "Clock" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Hub", "Vault", "Hasher"] },
-    { "tag": "v2", "new_sqlite_classes": ["Limiter"] }
+    { "tag": "v2", "new_sqlite_classes": ["Limiter"] },
+    { "tag": "v3", "new_sqlite_classes": ["Clock"] }
   ],
   // Sign-in, sign-up, pledge, food, photo, demo and AI limits that must hold everywhere are kept in Neon.
   "vars": {
