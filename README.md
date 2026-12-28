@@ -41,7 +41,7 @@ Hindi, English and Gujarati throughout. Works on cheap Android phones and slow n
 
 - **Cloudflare Workers** (free plan): static pages in `public/`, the API in `src/worker.js`.
 - **Neon Postgres** over its HTTPS SQL endpoint with plain `fetch` (`src/db.js`). The Worker connects as `pahunch_app`, a least-privilege role (`migrations/002_app_role_grants.sql`).
-- **Durable Objects** (SQLite-backed, free plan): `Hub` holds every live connection with the hibernation API and sends "this changed" nudges; `Vault` keeps photo bytes per organisation; `Hasher` runs scrypt for passwords.
+- **Durable Objects** (SQLite-backed, free plan): `Hub` holds every live connection with the hibernation API and sends "this changed" nudges; `Vault` keeps photo bytes per organisation; `Hasher` runs scrypt for passwords; `Limiter` counts API requests per address (300 a minute) so a flood from one address is turned away before it reaches the database.
 - **Web push** with VAPID (`src/push.js`): pushes go only to the browser makers' push services, never to an address a user supplies. Photos lose EXIF, XMP, text and location data on the server for JPEG, PNG and WebP (`src/image.js`).
 - **Gemini** (optional) fills the post-a-need form from one sentence in any language. User text is passed as data; calls are limited per person and per address; without a key the form works as normal and says so.
 - Auth: email and password with scrypt, HttpOnly SameSite cookies, a custom header on every write to stop cross-site requests, and a recovery code shown once at sign-up for password reset.

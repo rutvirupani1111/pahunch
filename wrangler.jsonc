@@ -18,23 +18,20 @@
     "bindings": [
       { "name": "HUB", "class_name": "Hub" },
       { "name": "VAULT", "class_name": "Vault" },
-      { "name": "HASHER", "class_name": "Hasher" }
+      { "name": "HASHER", "class_name": "Hasher" },
+      // Flood guard for every /api/ request, per address (src/limiter.js).
+      { "name": "LIMITER", "class_name": "Limiter" }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["Hub", "Vault", "Hasher"] }
+    { "tag": "v1", "new_sqlite_classes": ["Hub", "Vault", "Hasher"] },
+    { "tag": "v2", "new_sqlite_classes": ["Limiter"] }
   ],
-  // Per-location flood guard for every /api/ request, per address (Cloudflare's rate limiting binding, free plan).
   // Sign-in, sign-up, pledge, food, photo, demo and AI limits that must hold everywhere are kept in Neon.
-  "unsafe": {
-    "bindings": [
-      { "name": "FLOOD", "type": "ratelimit", "namespace_id": "7352", "simple": { "limit": 300, "period": 60 } }
-    ]
-  },
   "vars": {
     "APP_ORIGIN": "https://pahunch.rutvi-rupani-2024.workers.dev"
   },
   "observability": { "enabled": true }
-  // Secrets (never in this file): DATABASE_URL (Neon, role pahunch_app), GEMINI_API_KEY, IP_SALT.
+  // Secrets (never in this file): DATABASE_URL (Neon, role pahunch_app), GEMINI_API_KEY, IP_SALT, VAPID_PRIVATE_JWK.
   // Set with: npx wrangler@4.20.0 secret put NAME
 }

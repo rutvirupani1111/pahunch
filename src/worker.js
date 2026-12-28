@@ -16,6 +16,7 @@ import { pushEndpointOk, pushKeysOk, vapidPublicKey, sendPushes } from './push.j
 export { Hub } from './hub.js';
 export { Vault } from './vault.js';
 export { Hasher } from './hasher.js';
+export { Limiter } from './limiter.js';
 
 const SESSION_DAYS = 30;
 const DEMO_HOURS = 24;
@@ -224,21 +225,38 @@ async function hasher(env, payload) {
 const hashPassword = async (env, pw) => (await hasher(env, { op: 'hash', password: pw })).hash;
 const checkPassword = async (env, pw, hash) => (await hasher(env, { op: 'verify', password: pw, hash: hash || '' })).ok === true;
 
+// Flood guard for every /api/ request, per address. First a local count in this Worker instance (free,
+// catches a burst that lands on one machine), then the shared count in a Limiter Durable Object.
+// If the Limiter cannot be reached the request goes on: a guard must not take the app down.
+const LOCAL_WINDOW_MS = 10000;
+const LOCAL_MAX = 150;
+const localHits = new Map();
+function localFlood(key) {
+  const now = Date.now();
+  let e = localHits.get(key);
+  if (!e || now - e.start > LOCAL_WINDOW_MS) {
+    if (localHits.size > 5000) for (const [k, v] of localHits) if (now - v.start > LOCAL_WINDOW_MS) localHits.delete(k);
+    e = { start: now, n: 0 };
+    localHits.set(key, e);
+  }
+  e.n++;
+  return e.n > LOCAL_MAX;
+}
+
 let floodWarned = false;
 async function flood(c) {
-  const rl = c.env.FLOOD;
-  if (!rl || typeof rl.limit !== 'function') {
-    if (!floodWarned) { floodWarned = true; console.warn('flood guard binding missing', typeof rl); }
-    return;
-  }
-  let ok = true;
+  const key = await c.ipKey();
+  if (localFlood(key)) throw slowDown(Math.ceil(LOCAL_WINDOW_MS / 1000));
+  const ns = c.env.LIMITER;
+  if (!ns) return;
+  let res;
   try {
-    ok = (await rl.limit({ key: await c.ipKey() })).success !== false;
+    res = await ns.get(ns.idFromName('l' + (key.charCodeAt(0) % 8))).fetch('https://limiter/', { method: 'POST', headers: { 'x-key': key } });
   } catch (err) {
-    if (!floodWarned) { floodWarned = true; console.error('flood guard failed', err && err.message); }
+    if (!floodWarned) { floodWarned = true; console.error('flood guard unreachable', err && err.message); }
     return;
   }
-  if (!ok) throw slowDown(60);
+  if (res.status === 429) throw slowDown(Number(res.headers.get('retry-after')) || 60);
 }
 
 const isAdmin = (u) => Boolean(u && ((u.space === 'main' && u.is_admin) || u.demo_role === 'reviewer'));
