@@ -1,59 +1,108 @@
 # Pahunch
 
-Exact needs for NGOs, with proof. Surplus food moved to shelters while it is fresh.
+NGOs post exactly what they need and donors get a photo when it arrives. Extra cooked food goes to a verified shelter nearby while it is still fresh.
 
-Live: https://pahunch.rutvi-rupani-2024.workers.dev
-Demo (no sign-up): https://pahunch.rutvi-rupani-2024.workers.dev/app#/demo
+- Live: https://pahunch.rutvi-rupani-2024.workers.dev
+- Try it without signing up: https://pahunch.rutvi-rupani-2024.workers.dev/app#/demo
 
 ## Who it is for
 
-- **NGOs, schools, shelters, old-age homes, community kitchens** that need specific things and want help moving surplus food.
+- **NGOs, schools, shelters, old-age homes and community kitchens** that need specific things and can use extra food.
 - **Donors**: people, families, housing societies, colleges and company CSR teams.
-- **Food donors**: caterers, banquet halls, wedding hosts, restaurants, office canteens.
+- **Food donors**: caterers, banquet halls, wedding hosts, restaurants and office canteens.
 - **Volunteers** with a bike, car or tempo.
+
+Anyone can sign up. Every NGO and every giving team gets its own space; nothing is tied to one organisation.
 
 ## What it does
 
-1. **Exact needs, with proof.** An NGO posts exactly what it needs ("12 school bags, class 5, Wada"). A donor pledges all or part, drops it off, sends it by courier or buys it from the NGO's own shopping list, and gets a pledge slip with a code. The NGO marks it received and adds a proof photo. The donor sees exactly where the gift went. Partial pledges add up and can never go over the quantity asked for, even when two people pledge the last items at the same moment.
-2. **Surplus food within the pickup window.** A caterer posts "80 plates veg pulao, Andheri West, pickup by 11:30 pm" after a short safety checklist. Verified NGOs in that city that accept cooked food see it live and claim only what their kitchen can take; two shelters can share one post. A volunteer of the claiming NGO takes the pickup like a delivery job. Status moves live for everyone: posted, claimed, volunteer on the way, picked up, delivered with the number of people served, with photos. A countdown runs, and posts nobody could take close with a plain "No one could take it in time".
-3. **Volunteers** join an NGO by invite link, set their area, vehicle and free time, see open pickups, accept, drop a pickup if they cannot go, and mark it done. The NGO admin sees who did what.
-4. **Impact** for every NGO, donor and team: meals rescued, kg, items given, people fed, proof photos, a timeline, a printable report and a CSV export for CSR reports. Every NGO gets a public page with its needs and a QR code, made for sharing on WhatsApp.
-5. **Team giving**: a company, society or college makes a team, members pledge under it, and the team gets one combined report.
-6. **Platform review**: a reviewer checks each NGO from a queue (Darpan ID, 12A, 80G, phone). Unverified NGOs are clearly marked and cannot claim food. Suspended NGOs are hidden and their open food claims go back to other shelters.
+### Exact needs, with proof
 
-Hindi, English and Gujarati throughout. Works on cheap Android phones and slow networks: no framework, the whole site is about 50 KB gzipped, the app shell stays on the phone, and a pledge slip opened once can be shown at the drop-off desk with no signal.
+1. An NGO posts exactly what it needs, for example "12 school bags, class 5, Wada". It can type one sentence in any language and have the form filled in for it.
+2. A donor pledges all of it or part of it, and chooses drop-off, courier or the NGO's own shopping list.
+3. The donor gets a pledge slip with a code. It can be printed or shared on WhatsApp, and once opened it also opens with no signal.
+4. The NGO finds the pledge by its code, marks it received (fully or partly, or "did not arrive") and adds a proof photo.
+5. The donor sees exactly where the gift went. The need closes by itself when everything has arrived.
+
+Pledges add up and can never go over the quantity asked for, even when several people pledge the last items at the same moment.
+
+### Extra food, while it is fresh
+
+1. A caterer posts the food after a short safety checklist. Only food cooked in the last 4 hours can be posted, and pickup must end within 4 hours of cooking.
+2. Verified NGOs in the same city that accept cooked food see it live and claim only what their kitchen can serve. Two shelters can share one post.
+3. A volunteer of the claiming NGO takes the pickup like a delivery job, marks it picked up and delivered with photos, and records how many people ate.
+4. Everyone sees each step live. Pickups nobody collected are marked "Missed", and posts nobody could take say "No one could take it in time".
+
+Phone numbers and full addresses are shown only to the NGO that claimed the food and its volunteer.
+
+### Also
+
+- **Volunteers** join an NGO by invite link, set their vehicle, area and free time, and can drop a pickup they cannot do. The NGO admin sees who did what.
+- **Impact pages** for every NGO, donor and team: items given, meals rescued, people fed, proof photos, a timeline, a printable report and a CSV export for CSR reports.
+- **Public NGO page** at `/n/<name>` with open needs, a QR code and WhatsApp sharing.
+- **Team giving**: a company, society or college makes a team, members pledge under it, and the team gets one combined report.
+- **NGO review**: a reviewer checks each new NGO (Darpan ID, 12A, 80G, phone) and verifies, rejects with a reason, suspends or reinstates it. Unverified NGOs are clearly marked and cannot claim food. A suspended NGO is hidden, its food claims go back to other shelters, and its donors are asked to hold their items.
+- **Inbox and phone notifications** for every step, in the person's language.
+- **Accounts**: sign up, sign in, reset the password with a recovery code shown once at sign-up, sign out on other devices, and delete the account.
+
+Hindi, English and Gujarati throughout. Made for cheap Android phones and slow networks: no framework, about 50 KB gzipped, and the app shell stays on the phone.
 
 ## Rules it keeps
 
 - No money goes through Pahunch. Gifts of goods do not get 80G tax receipts, and the app says so.
-- Child protection: every proof photo upload asks the person to confirm no child's face is shown unless a guardian agreed. Photos are private to the donor and the NGO unless the NGO makes them public. Phones re-encode photos before upload and the server strips JPEG location data.
-- Contact phone numbers and full pickup addresses are shown only to the NGO that claimed the food and its volunteer.
-- No email or SMS provider: an in-app inbox with live updates, phone notifications (web push, free), and WhatsApp share links for every slip, pickup and public page. A push carries no message; the phone fetches it through the signed-in API, so nothing private passes through the browser maker's push service.
-- An NGO's shopping link is shown to donors only after a reviewer has verified the NGO. A demo NGO's page is seen only inside that visitor's demo.
+- Child protection: every photo upload asks the person to confirm that no child's face is shown, or that a guardian agreed. Photos are private to the donor and the NGO unless the NGO makes one public. Location data is removed on the phone and again on the server.
+- An NGO's shopping link is shown to donors only after a reviewer has verified the NGO.
 - A pledge, food post, need, organisation or photo sent twice (a double tap, or a retry on a slow network) is saved once.
-- Anyone can delete their account. Their open pledges are cancelled so the items count as needed again; gifts already received stay in the NGO's records without their name.
+- Deleting an account cancels its open pledges, so the items count as needed again. Gifts already received stay in the NGO's records without the person's name.
+- Every write needs a custom header and a same-origin check, so other sites cannot act for a signed-in person. Daily limits cover sign-up, sign-in, reset, pledges, food posts, claims, photos, invites, demos and AI, and a flood guard turns away more than 300 API requests a minute from one address.
 
-## Demo
+## How the demo works
 
-`/app#/demo` gives each visitor their own sample space: a Mumbai night shelter, a Palghar village school, a community kitchen, a caterer with an open surplus post and a pickup already on the way, a donor in a housing society team, and a pending NGO in the review queue. Pick a role and switch any time. Everything in it is marked as a demo, is invented, and is deleted after 24 hours.
+`/app#/demo` gives each visitor their own sample space with a Mumbai night shelter, a Palghar village school, a community kitchen, a caterer with an open food post and a pickup already on the way, a donor in a housing society team, and a new NGO waiting for review. Pick one of six roles (shelter, school, donor, caterer, volunteer, reviewer) and switch any time. Everything you do there is real inside your copy: claim the food, mark the pickup delivered, receive a pledge, verify the NGO.
+
+Demo data is invented, marked as a demo on every screen, never mixed with real data, and deleted after 24 hours or when you leave the demo. A signed-in person who opens the demo goes back to their own account when they leave it.
 
 ## How it is built
 
-- **Cloudflare Workers** (free plan): static pages in `public/`, the API in `src/worker.js`.
-- **Neon Postgres** over its HTTPS SQL endpoint with plain `fetch` (`src/db.js`). The Worker connects as `pahunch_app`, a least-privilege role (`migrations/002_app_role_grants.sql`).
-- **Durable Objects** (SQLite-backed, free plan): `Hub` holds every live connection with the hibernation API and sends "this changed" nudges; `Vault` keeps photo bytes per organisation; `Hasher` runs scrypt for passwords; `Limiter` counts API requests per address (300 a minute) so a flood from one address is turned away before it reaches the database.
-- **Web push** with VAPID (`src/push.js`): pushes go only to the browser makers' push services, never to an address a user supplies. Photos lose EXIF, XMP, text and location data on the server for JPEG, PNG and WebP (`src/image.js`).
-- **Gemini** (optional) fills the post-a-need form from one sentence in any language. User text is passed as data; calls are limited per person and per address; without a key the form works as normal and says so.
-- Auth: email and password with scrypt, HttpOnly SameSite cookies, a custom header on every write to stop cross-site requests, and a recovery code shown once at sign-up for password reset.
-- Every row lives in a space (`main`, or one demo space per visitor), so demo data can never mix with real data.
+- **Cloudflare Workers** (free plan): static pages in `public/`, the API in `src/worker.js`. Plain HTML, CSS and JavaScript with no build step and no runtime dependencies.
+- **Neon Postgres** over its HTTPS SQL endpoint with plain `fetch` (`src/db.js`). The Worker connects as `pahunch_app`, a role that can read and write rows but cannot create or change tables (`migrations/002_app_role_grants.sql`).
+- **Durable Objects** (SQLite-backed, free plan):
+  - `Hub` holds the live WebSocket connections using the hibernation API and sends "this changed" nudges.
+  - `Vault` keeps photo bytes, one per organisation.
+  - `Hasher` runs scrypt for passwords.
+  - `Limiter` counts API requests per address.
+- **Web push** with VAPID (`src/push.js`). A push carries no message; the phone fetches the newest inbox item through the signed-in API.
+- **Gemini** (optional) fills the post-a-need form from one sentence. The sentence is treated as data, calls are limited per person and per address, and without a key the form works as normal and says so.
+- Every row belongs to a space (`main`, or one space per demo visitor).
 
 ## Run it yourself, free
 
-1. Create a Neon project, run `migrations/001_init.sql` as the owner, create a login role `pahunch_app` with a password, then run the other files in `migrations/` in order.
-2. In `wrangler.jsonc` set `APP_ORIGIN` to your address.
-3. `npx wrangler@4.20.0 deploy`, then set secrets: `DATABASE_URL` (the `pahunch_app` connection string), `IP_SALT` (any long random text), and optionally `GEMINI_API_KEY` and `VAPID_PRIVATE_JWK` (a P-256 private key as JWK, for phone notifications).
-4. Make a platform reviewer: sign up in the app, then run `update users set is_admin = true where email = 'you@example.com';` as the database owner.
+You need a free Cloudflare account and a free Neon project.
+
+1. In Neon, run `migrations/001_init.sql` as the database owner.
+2. Create the app's login role as the owner: `create role pahunch_app with login password '<a long random password>';`
+3. Run `002_app_role_grants.sql`, `003_hardening.sql` and `004_push.sql`, in that order, as the owner.
+4. In `wrangler.jsonc`, set `APP_ORIGIN` to your Worker's address. Change the `connect-src` address in `public/_headers` to match.
+5. Deploy: `npx wrangler@4.20.0 deploy`
+6. Set the secrets with `npx wrangler@4.20.0 secret put <NAME>`:
+   - `DATABASE_URL`: the Neon connection string for `pahunch_app`.
+   - `IP_SALT`: any long random text.
+   - `GEMINI_API_KEY` (optional): for "Fill from one sentence".
+   - `VAPID_PRIVATE_JWK` (optional): for phone notifications. Make one with
+     `node -e "crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign']).then(k=>crypto.subtle.exportKey('jwk',k.privateKey)).then(j=>console.log(JSON.stringify(j)))"`
+7. Make yourself a reviewer: sign up in the app, then run this as the database owner:
+   `update users set is_admin = true where email = 'you@example.com';`
+   Until someone is a reviewer, new NGOs wait in the queue as "Not verified yet".
+
+Migrations are plain `.sql` files and only ever add things.
+
+## Not built yet
+
+- No map or address search. Distance shows only when a location was shared, and "nearby" means the same city.
+- All live connections go through one Durable Object. That is fine for launch; split it by city if use grows.
+- The members list shows the first 300 people.
+- The Hindi and Gujarati wording still needs a read by a native speaker.
 
 ## Business model (not built)
 
-Free for NGOs and donors. Later: paid plans for companies (CSR dashboards, employee giving drives, audited impact reports) and sponsored food-rescue zones by city.
+Free for NGOs and donors. Later: paid plans for companies (CSR dashboards, employee giving drives, audited impact reports) and sponsored food rescue by city.

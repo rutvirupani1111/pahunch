@@ -2,8 +2,8 @@
 // stored here: needs and food change by the minute, and the app shows when it is offline instead.
 // It also shows phone notifications: a push carries no message, so this asks the API for the newest
 // unread inbox item and shows that, in the person's language.
-const VERSION = 'pahunch-v7';
-const SHELL = ['/app', '/css/app.css?v=6', '/js/i18n.js?v=5', '/js/ui.js?v=4', '/js/app.js?v=4', '/img/logo.svg', '/img/icon-192.png'];
+const VERSION = 'pahunch-v8';
+const SHELL = ['/app', '/css/app.css?v=7', '/js/i18n.js?v=5', '/js/ui.js?v=4', '/js/app.js?v=4', '/img/logo.svg', '/img/icon-192.png'];
 
 self.window = self;
 try { importScripts('/js/i18n.js?v=5'); } catch { /* notifications fall back to English below */ }

@@ -1838,7 +1838,9 @@ async function myImpact(c) {
       coalesce((select sum(received_qty) from pledges where donor_id = $1 and status = 'received'), 0)::int as items,
       coalesce((select sum(qty) from pledges where donor_id = $1 and status = 'pledged'), 0)::int as promised,
       (select count(distinct need_id)::int from pledges where donor_id = $1 and status = 'received') as needs_helped,
-      (select count(distinct org_id)::int from pledges where donor_id = $1 and status = 'received') as orgs_helped,
+      (select count(distinct h.org_id)::int from (
+         select org_id from pledges where donor_id = $1 and status = 'received'
+         union select k.org_id from food_pickups k join food_posts f on f.id = k.post_id where f.donor_id = $1 and k.status = 'delivered') h) as orgs_helped,
       coalesce((select sum(k.qty) from food_pickups k join food_posts f on f.id = k.post_id where f.donor_id = $1 and k.status = 'delivered' and f.unit = 'plates'), 0)::int as plates,
       coalesce((select sum(k.qty) from food_pickups k join food_posts f on f.id = k.post_id where f.donor_id = $1 and k.status = 'delivered' and f.unit = 'kg'), 0)::int as kg,
       coalesce((select sum(k.people_served) from food_pickups k join food_posts f on f.id = k.post_id where f.donor_id = $1 and k.status = 'delivered'), 0)::int as people,

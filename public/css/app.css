@@ -199,6 +199,7 @@ a.tile:hover { border-color: var(--line-2); color: var(--ink); }
 
 /* food status steps */
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.stack > * + .steps { margin-top: 12px; }
 .steps li { position: relative; padding: 0 0 18px 36px; min-height: 30px; }
 .steps li::before { content: ""; position: absolute; left: 11px; top: 26px; bottom: 0; width: 2px; background: var(--line); }
 .steps li:last-child { padding-bottom: 0; }
@@ -214,7 +215,7 @@ a.tile:hover { border-color: var(--line-2); color: var(--ink); }
 .steps span { display: block; font-size: var(--fs-s); color: var(--ink-2); }
 
 /* ---------- forms ---------- */
-.field { display: grid; gap: 6px; }
+.field { display: grid; gap: 6px; align-content: start; }
 .field > label, .field > .lab { font-weight: 600; font-size: var(--fs-s); }
 .field .hint { font-size: var(--fs-xs); color: var(--ink-3); }
 .field .err { font-size: var(--fs-s); color: var(--bad); font-weight: 600; }
@@ -352,7 +353,7 @@ textarea.input { min-height: 96px; resize: vertical; line-height: 1.45; }
 .site-wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
 main.site { padding: 0; }
 main.site.site-wrap { padding: 0 20px 48px; }
-main.site.nf { padding: 64px 20px; }
+main.site .nf { padding: 64px 0; }
 @media (max-width: 520px) { .site-top .btn { display: none; } }
 .hero { padding-top: 48px; padding-bottom: 36px; }
 .hero h1 { font-size: clamp(30px, 6vw, 48px); line-height: 1.12; max-width: 17ch; letter-spacing: -.02em; }
