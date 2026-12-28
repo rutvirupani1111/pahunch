@@ -71,7 +71,18 @@
     const err = h('div', { class: 'err', id: control.id + '-e', 'aria-live': 'polite' });
     const hintEl = hint ? h('div', { class: 'hint', id: control.id + '-h' }, hint) : null;
     control.setAttribute('aria-describedby', [hintEl ? control.id + '-h' : '', control.id + '-e'].filter(Boolean).join(' '));
-    return h('div', { class: 'field' }, h('label', { for: control.id }, label), control, hintEl, err);
+    // Every password box gets a Show button, so people on small phones can check what they typed.
+    let box = control;
+    if (control.type === 'password') {
+      const toggle = h('button', { type: 'button', class: 'pwbtn', 'aria-controls': control.id }, t('show_pw'));
+      toggle.addEventListener('click', () => {
+        const show = control.type === 'password';
+        control.type = show ? 'text' : 'password';
+        toggle.textContent = show ? t('hide_pw') : t('show_pw');
+      });
+      box = h('div', { class: 'pw' }, control, toggle);
+    }
+    return h('div', { class: 'field' }, h('label', { for: control.id }, label), box, hintEl, err);
   }
   function input(name, value, attrs = {}) {
     return h('input', { class: 'input', name, value: value === null || value === undefined ? '' : value, autocomplete: 'off', ...attrs });
@@ -264,7 +275,13 @@
   // ---------- live regions ----------
   // A part of the screen that reloads when the server says something changed. It never reloads while
   // someone is typing inside it; it waits until they leave the field.
-  function liveRegion(kinds, load, render) {
+  // A small error line with a retry, for side panels: one failed panel should not fill the screen.
+  function errorLine(err, retry) {
+    if (err && err.status === 401) return signInPrompt();
+    return h('div', { class: 'banner bad', role: 'alert' }, icon(err && err.status === 0 ? 'wifi' : 'alert', 's'),
+      h('div', { class: 'grow' }, errText(err)), h('button', { class: 'btn sm', type: 'button', onclick: retry }, t('try_again')));
+  }
+  function liveRegion(kinds, load, render, opts = {}) {
     const box = h('div', { class: 'live' });
     const reg = { kinds, box, loaded: false, pending: false, busy: false };
     reg.run = async () => {
@@ -278,7 +295,7 @@
         box.replaceChildren(render(data, reg.run));
         reg.loaded = true;
       } catch (err) {
-        if (!reg.loaded) box.replaceChildren(errorCard(err, reg.run));
+        if (!reg.loaded) box.replaceChildren(opts.compact ? errorLine(err, reg.run) : errorCard(err, reg.run));
       } finally {
         reg.busy = false;
         if (reg.pending) { reg.pending = false; setTimeout(reg.run, 60); }
@@ -389,10 +406,10 @@
   function renderShell() {
     const strips = [];
     if (S.me && S.me.isDemo) {
-      strips.push(h('div', { class: 'topstrip no-print', role: 'note' }, h('div', { class: 'in' }, icon('flag', 's'),
-        h('span', { class: 'grow' }, h('b', {}, t('demo_strip_t')), ' ', t('demo_strip', { role: t('role_' + S.me.demoRole) })),
+      strips.push(h('div', { class: 'topstrip demo-strip no-print', role: 'note' }, h('div', { class: 'in' }, icon('flag', 's'),
+        h('span', { class: 'grow' }, h('b', {}, t('demo_word')), h('span', { class: 'sep', 'aria-hidden': 'true' }, ' · '), t('demo_as', { role: t('role_' + S.me.demoRole) })),
         h('a', { class: 'btn sm', href: '#/demo' }, t('switch_role')),
-        actBtn(t('leave_demo'), 'sm quiet', async () => { await api('POST', '/api/demo/leave', {}); location.href = '/'; }))));
+        actBtn(t('leave_demo'), 'sm quiet wide-only', leaveOrSignOut))));
     }
     if (!S.online) strips.push(h('div', { class: 'topstrip offline', role: 'status' }, h('div', { class: 'in' }, icon('wifi', 's'), t('offline_strip'))));
     const top = h('header', { class: 'top no-print' }, h('div', { class: 'top-in' },
@@ -422,7 +439,7 @@
     [/^need\/(n[a-z2-9]{15})\/edit$/, (id) => viewNeedForm(null, id), 'needs'],
     [/^pledge\/(p[a-z2-9]{15})$/, viewPledge, 'needs'],
     [/^my\/pledges$/, viewMyPledges, 'needs'],
-    [/^food$/, viewFood, 'food'],
+    [/^food$/, viewFood, 'food', true],
     [/^food\/new$/, viewFoodNew, 'food'],
     [/^food\/(f[a-z2-9]{15})$/, viewFoodOne, 'food'],
     [/^org\/new\/(ngo|team)$/, viewOrgNew, 'more'],
@@ -431,7 +448,7 @@
     [/^org\/(o[a-z2-9]{15})\/needs$/, viewOrgNeeds, 'needs'],
     [/^org\/(o[a-z2-9]{15})\/needs\/new$/, (id) => viewNeedForm(id, null), 'needs'],
     [/^join\/([A-Za-z0-9_-]{32})$/, viewJoin, 'more', true],
-    [/^impact$/, viewImpact, 'impact'],
+    [/^impact$/, viewImpact, 'impact', true],
     [/^impact\/(o[a-z2-9]{15})$/, viewImpact, 'impact'],
     [/^inbox$/, viewInbox, 'more'],
     [/^account$/, viewAccount, 'more'],
@@ -474,11 +491,28 @@
     try { node = await found[1](...params); } catch (err) { node = h('div', { class: 'page' }, errorCard(err, route)); }
     if (token !== S.routeToken) return;
     main.replaceChildren(node);
-    if (!route.first) { route.first = true; } else { window.scrollTo(0, 0); }
     const h1 = main.querySelector('h1');
     document.title = (h1 ? h1.textContent + ' · ' : '') + 'Pahunch';
+    if (!route.first) { route.first = true; } else {
+      window.scrollTo(0, 0);
+      // Screen readers start reading the new screen from its title, not from wherever focus was left.
+      if (h1 && !main.contains(document.activeElement)) { h1.setAttribute('tabindex', '-1'); h1.focus({ preventScroll: true }); }
+    }
   }
   window.addEventListener('hashchange', route);
+
+  // Arrow keys move between tabs, as people expect from a tab list.
+  document.addEventListener('keydown', (e) => {
+    const tab = e.target.closest && e.target.closest('.tab');
+    if (!tab || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+    const all = [...tab.parentElement.querySelectorAll('.tab')];
+    let i = all.indexOf(tab);
+    i = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length;
+    e.preventDefault();
+    all[i].click();
+    const again = [...document.querySelectorAll('.tab')].find((x) => x.textContent === all[i].textContent);
+    if (again) again.focus();
+  });
 
   // ---------- auth screens ----------
   function nextHash(fallback) {
@@ -489,7 +523,19 @@
     await loadMe();
     renderShell();
     connectLive();
+    pushResync();
     go(hash);
+  }
+
+  // Says why an account is needed when someone arrives from "Post extra food" or "Register your NGO".
+  function nextReason() {
+    const n = query().get('next') || '';
+    if (n.startsWith('#/org/new/ngo')) return t('why_ngo');
+    if (n.startsWith('#/org/new/team')) return t('why_team');
+    if (n.startsWith('#/food')) return t('why_food');
+    if (n.startsWith('#/need/')) return t('why_pledge');
+    if (n.startsWith('#/join/')) return t('why_join');
+    return '';
   }
 
   function viewSignin() {
@@ -505,7 +551,7 @@
       await api('POST', '/api/auth/signin', { email: v.email, password: v.password });
       await afterAuth(nextHash('#/'));
     });
-    return h('div', { class: 'page authwrap stack' }, h('h1', {}, t('sign_in')), h('p', { class: 'muted' }, t('signin_sub')), form,
+    return h('div', { class: 'page authwrap stack' }, h('h1', {}, t('sign_in')), h('p', { class: 'muted' }, nextReason() || t('signin_sub')), form,
       h('p', { class: 'small muted' }, t('or_try'), ' ', h('a', { href: '#/demo' }, t('try_demo'))));
   }
 
@@ -524,7 +570,7 @@
       S.recovery = d.recoveryCode;
       await afterAuth('#/welcome' + (query().get('next') ? '?next=' + encodeURIComponent(query().get('next')) : ''));
     });
-    return h('div', { class: 'page authwrap stack' }, h('h1', {}, t('create_account')), h('p', { class: 'muted' }, t('signup_sub')), form);
+    return h('div', { class: 'page authwrap stack' }, h('h1', {}, t('create_account')), h('p', { class: 'muted' }, nextReason() || t('signup_sub')), form);
   }
 
   function recoveryBlock(code) {
@@ -582,13 +628,45 @@
   function actionsGrid() {
     const myNgo = ngos(['admin', 'staff'])[0];
     const team = teams()[0];
-    return h('div', { class: 'actions' },
-      h('a', { class: 'action', href: '#/needs' }, h('div', { class: 'dot' }, icon('box')), h('div', {}, h('b', {}, t('give_items')), h('span', {}, t('give_items_sub')))),
-      h('a', { class: 'action foodish', href: '#/food/new' }, h('div', { class: 'dot' }, icon('bowl')), h('div', {}, h('b', {}, t('post_food')), h('span', {}, t('post_food_sub')))),
-      myNgo
-        ? h('a', { class: 'action haldi', href: `#/org/${myNgo.id}/needs/new` }, h('div', { class: 'dot' }, icon('plus')), h('div', {}, h('b', {}, t('post_need')), h('span', {}, t('post_need_sub', { org: myNgo.name }))))
-        : h('a', { class: 'action haldi', href: '#/org/new/ngo' }, h('div', { class: 'dot' }, icon('shield')), h('div', {}, h('b', {}, t('register_ngo')), h('span', {}, t('register_ngo_sub')))),
-      team ? null : h('a', { class: 'action', href: '#/org/new/team' }, h('div', { class: 'dot' }, icon('users')), h('div', {}, h('b', {}, t('create_team')), h('span', {}, t('create_team_sub')))));
+    const action = (cls, href, ic, title, sub) => h('a', { class: 'action ' + cls, href }, h('div', { class: 'dot' }, icon(ic)), h('div', {}, h('b', {}, title), h('span', {}, sub)));
+    const items = [
+      myNgo ? action('haldi', `#/org/${myNgo.id}/needs/new`, 'plus', t('post_need'), t('post_need_sub', { org: myNgo.name })) : null,
+      action('', '#/needs', 'box', t('give_items'), t('give_items_sub')),
+      action('foodish', '#/food/new', 'bowl', t('post_food'), t('post_food_sub')),
+      myNgo ? null : action('haldi', '#/org/new/ngo', 'shield', t('register_ngo'), t('register_ngo_sub')),
+      team ? null : action('', '#/org/new/team', 'users', t('create_team'), t('create_team_sub')),
+    ].filter(Boolean);
+    return h('div', { class: 'actions' + (items.length === 4 ? ' a4' : '') }, items);
+  }
+
+  // On an NGO's home: extra food in its city that it can still claim, soonest closing first.
+  function foodNearCard(o) {
+    return liveRegion(['food'], () => api('GET', `/api/orgs/${o.id}/food`), (d) => {
+      const open = d.nearby.filter((f) => !f.claimedByUs);
+      if (!open.length) return h('div', {});
+      return h('section', { class: 'card hotcard stack' },
+        h('div', { class: 'section-h' }, h('h2', {}, t('food_to_claim_n', { n: open.length })), h('span', { class: 'chip food' }, t('live'))),
+        h('div', { class: 'divlist' }, open.slice(0, 2).map((f) => h('a', { class: 'mini', href: `#/food/${f.id}` },
+          h('div', { class: 'grow' }, h('b', {}, f.dishes), h('div', { class: 'small muted' }, [`${fmtNum(f.remaining)} ${unitWord(f.unit, f.remaining)}`, f.area, f.donorName].filter(Boolean).join(' · '))),
+          clock(f)))),
+        h('div', { class: 'btns' }, h('a', { class: 'btn food', href: '#/food?tab=near' }, t('see_and_claim'))));
+    }, { compact: true });
+  }
+
+  // On a giver's home: a few open needs in their city, or anywhere when their city has none.
+  function neededNow() {
+    const city = S.me && S.me.city ? citySlug(S.me.city) : '';
+    return liveRegion(['need'], async () => {
+      let d = await api('GET', '/api/needs' + (city ? '?city=' + encodeURIComponent(city) : ''));
+      let local = Boolean(city);
+      if (city && !d.needs.length) { d = await api('GET', '/api/needs'); local = false; }
+      return { needs: d.needs.slice(0, 3), local };
+    }, (d) => {
+      if (!d.needs.length) return h('div', {});
+      return h('section', { class: 'stack' },
+        h('div', { class: 'section-h' }, h('h2', {}, d.local ? t('needed_in', { city: S.me.city }) : t('needed_now')), h('a', { class: 'small', href: '#/needs' }, t('see_all'))),
+        h('div', { class: 'list' }, d.needs.map((n) => needCard(n))));
+    }, { compact: true });
   }
 
   function statusBanner(o, full) {
@@ -609,7 +687,7 @@
           h('a', { class: 'tile', href: `#/org/${o.id}/needs` }, h('span', { class: 'n' }, fmtNum(c.open_needs)), h('span', { class: 'l' }, t('t_open_needs'))),
           h('a', { class: 'tile' + (c.waiting_volunteer ? ' hot' : ''), href: '#/food' }, h('span', { class: 'n' }, fmtNum(c.waiting_volunteer)), h('span', { class: 'l' }, t('t_need_volunteer'))),
           h('a', { class: 'tile', href: '#/food' }, h('span', { class: 'n' }, fmtNum(c.moving)), h('span', { class: 'l' }, t('t_on_way')))));
-    });
+    }, { compact: true });
   }
 
   function tasksPanel() {
@@ -620,7 +698,7 @@
         ...d.mine.map((f) => foodCard(f, { link: true })),
         d.open.length ? h('a', { class: 'banner info', href: '#/food?tab=tasks', style: { textDecoration: 'none' } }, icon('bike', 's'), h('div', {}, h('b', {}, t('open_tasks_n', { n: d.open.length })), ' ', t('open_tasks_sub')))
           : null);
-    });
+    }, { compact: true });
   }
 
   function myActivity() {
@@ -632,16 +710,21 @@
       if (d.food.length) out.append(h('section', { class: 'stack' }, h('div', { class: 'section-h' }, h('h2', {}, t('your_food_live')), h('a', { class: 'small', href: '#/food?tab=mine' }, t('see_all'))), ...d.food.map((f) => foodCard(f, { link: true }))));
       if (d.pledges.length) out.append(h('section', { class: 'stack' }, h('div', { class: 'section-h' }, h('h2', {}, t('your_pledges')), h('a', { class: 'small', href: '#/my/pledges' }, t('see_all'))), ...d.pledges.map(pledgeRow)));
       return out;
-    });
+    }, { compact: true });
   }
 
   function viewHome() {
     if (!S.me) return viewAnonHome();
     const page = h('div', { class: 'page stack-l' });
     page.append(h('div', {}, h('h1', {}, t('hello', { name: first(S.me.name) })), h('p', { class: 'muted' }, t('home_sub'))));
-    for (const o of ngos(['admin', 'staff']).slice(0, 3)) page.append(orgPanel(o));
+    const staffOrgs = ngos(['admin', 'staff']).slice(0, 3);
+    for (const o of staffOrgs) {
+      page.append(orgPanel(o));
+      if (o.status === 'verified' && o.acceptsCooked) page.append(foodNearCard(o));
+    }
     if (ngos().length) page.append(tasksPanel());
     page.append(myActivity());
+    if (!staffOrgs.length) page.append(neededNow());
     page.append(h('section', { class: 'stack' }, h('h2', { class: 'sr' }, t('quick_actions')), actionsGrid()));
     return page;
   }
@@ -679,12 +762,17 @@
         const d = await api('GET', '/api/needs?' + params);
         if (reset) list.replaceChildren();
         if (reset && !d.needs.length) {
-          list.append(empty('box', t('no_needs'), state.city || state.category || state.q ? t('no_needs_filtered') : t('no_needs_sub'),
-            state.city || state.category || state.q ? [h('button', { class: 'btn', type: 'button', onclick: () => { state.city = ''; state.category = ''; state.q = ''; citySel.value = ''; catSel.value = ''; search.value = ''; load(true); } }, t('clear_filters'))] : null));
+          const filtered = state.city || state.category || state.q;
+          // A board with nothing on it yet still tells a visitor what to do next.
+          const firstSteps = [staffOrg ? h('a', { class: 'btn primary', href: `#/org/${staffOrg.id}/needs/new` }, t('post_need'))
+            : h('a', { class: 'btn primary', href: S.me ? '#/org/new/ngo' : '#/signup?next=' + encodeURIComponent('#/org/new/ngo') }, t('register_ngo')),
+            S.me && !S.me.isDemo ? null : h('a', { class: 'btn', href: '#/demo' }, t('try_demo'))];
+          list.append(empty('box', filtered ? t('no_needs') : t('no_needs_yet'), filtered ? t('no_needs_filtered') : t('no_needs_yet_sub'),
+            filtered ? [h('button', { class: 'btn', type: 'button', onclick: () => { state.city = ''; state.category = ''; state.q = ''; citySel.value = ''; catSel.value = ''; search.value = ''; load(true); } }, t('clear_filters'))] : firstSteps));
         }
         for (const n of d.needs) list.append(needCard(n));
         cursor = d.cursor;
-        more.replaceChildren(cursor ? h('button', { class: 'btn block', type: 'button', onclick: () => load(false) }, t('load_more')) : null);
+        more.replaceChildren(...(cursor ? [actBtn(t('load_more'), 'block', () => load(false))] : []));
       } catch (err) {
         if (reset) list.replaceChildren(errorCard(err, () => load(true))); else toast(errText(err), 'bad');
       }
@@ -802,7 +890,8 @@
       if (n.status === 'open' && n.remaining <= 0) out.append(h('div', { class: 'banner ok' }, icon('check', 's'), h('div', {}, t('fully_pledged'))));
       if (n.status === 'fulfilled') out.append(h('div', { class: 'banner ok' }, icon('check', 's'), h('div', {}, t('need_fulfilled_note'))));
       if (n.status === 'closed') out.append(h('div', { class: 'banner info' }, icon('alert', 's'), h('div', {}, t('need_closed_note'))));
-      if (open) {
+      // The NGO's own staff manage the need here; they do not pledge to themselves.
+      if (open && !staff) {
         out.append(pledgeForm(n, d, rerun));
         if (n.shopUrl) out.append(h('div', { class: 'card stack' }, h('b', {}, t('shop_t')), h('p', { class: 'small muted' }, t('shop_sub')),
           h('a', { class: 'btn', href: n.shopUrl, target: '_blank', rel: 'noopener noreferrer nofollow' }, icon('link', 's'), t('open_shop'))));
@@ -847,7 +936,7 @@
       if (reset && !d.pledges.length) list.append(empty('box', t('no_pledges'), t('no_pledges_sub'), [h('a', { class: 'btn primary', href: '#/needs' }, t('browse_needs'))]));
       d.pledges.forEach((p) => list.append(pledgeRow(p)));
       cursor = d.cursor;
-      more.replaceChildren(cursor ? actBtn(t('load_more'), 'block', () => load(false)) : null);
+      more.replaceChildren(...(cursor ? [actBtn(t('load_more'), 'block', () => load(false))] : []));
     };
     return load(true).then(() => h('div', { class: 'page stack' }, back('#/needs', t('nav_needs')), pageHead(t('your_pledges'), t('your_pledges_sub')), list, more));
   }
@@ -961,9 +1050,9 @@
         const r = await api('GET', `/api/orgs/${orgId}/needs?status=${done ? 'done' : 'open'}&cursor=${cursor}`);
         r.needs.forEach((n) => list.append(needCard(n, { showOrg: false })));
         cursor = r.cursor;
-        more.replaceChildren(cursor ? actBtn(t('load_more'), 'block', loadMore) : null);
+        more.replaceChildren(...(cursor ? [actBtn(t('load_more'), 'block', loadMore)] : []));
       };
-      more.replaceChildren(cursor ? actBtn(t('load_more'), 'block', loadMore) : null);
+      more.replaceChildren(...(cursor ? [actBtn(t('load_more'), 'block', loadMore)] : []));
       return h('div', { class: 'stack' }, list, more);
     });
   }
@@ -1056,7 +1145,7 @@
         h('span', {}, icon('pin'), [f.area, f.city].filter(Boolean).join(', ')),
         f.distanceKm !== undefined && f.distanceKm !== null ? h('span', {}, t('km_away', { n: f.distanceKm })) : null,
         h('span', {}, icon('clock'), t('cooked_at', { t: fmtTime(f.cookedAt) }))),
-      p0 && opts.showPickup ? h('div', { class: 'row wrap small' }, sameAsState(f.state, p0.status) ? null : pickChip(p0.status), p0.volunteer ? h('span', { class: 'muted' }, t('vol_x', { name: p0.volunteer.name })) : null) : null);
+      p0 && opts.showPickup ? h('div', { class: 'row wrap small' }, sameAsState(f.state, p0.status) ? null : pickChip(p0.status), p0.volunteer ? h('span', { class: 'muted' }, p0.isMine ? t('vol_you') : t('vol_x', { name: p0.volunteer.name })) : null) : null);
     if (opts.extra) card.append(opts.extra);
     if (!opts.link) card.append(h('a', { class: 'small', href: `#/food/${f.id}` }, t('open_details')));
     return card;
@@ -1195,7 +1284,25 @@
     });
   }
 
+  // Signed out: what food rescue is and how to start, instead of a bare sign-in wall.
+  function viewAnonFood() {
+    const step = (n, title, sub) => h('li', {}, h('span', { class: 'mk num' }, String(n)), h('b', {}, title), h('span', {}, sub));
+    return h('div', { class: 'page stack-l' },
+      pageHead(t('food_h1'), t('food_sub')),
+      h('div', { class: 'card pad-l stack' }, h('h2', {}, t('food_how_t')),
+        h('ol', { class: 'steps numbered' },
+          step(1, t('food_how_1'), t('food_how_1_sub')),
+          step(2, t('food_how_2'), t('food_how_2_sub')),
+          step(3, t('food_how_3'), t('food_how_3_sub')))),
+      h('div', { class: 'actions' },
+        h('a', { class: 'action foodish', href: '#/signup?next=' + encodeURIComponent('#/food/new') }, h('div', { class: 'dot' }, icon('bowl')), h('div', {}, h('b', {}, t('post_food')), h('span', {}, t('food_anon_caterer')))),
+        h('a', { class: 'action haldi', href: '#/signup?next=' + encodeURIComponent('#/org/new/ngo') }, h('div', { class: 'dot' }, icon('shield')), h('div', {}, h('b', {}, t('register_ngo')), h('span', {}, t('food_anon_ngo')))),
+        h('a', { class: 'action', href: '#/demo' }, h('div', { class: 'dot' }, icon('flag')), h('div', {}, h('b', {}, t('try_demo')), h('span', {}, t('try_demo_sub'))))),
+      h('p', { class: 'small muted' }, t('have_account'), ' ', h('a', { href: '#/signin?next=' + encodeURIComponent('#/food') }, t('sign_in'))));
+  }
+
   function viewFood() {
+    if (!S.me) return viewAnonFood();
     const staffNgos = ngos(['admin', 'staff']);
     const memberNgos = ngos();
     const tabs = [];
@@ -1595,17 +1702,20 @@
   }
 
   async function viewImpact(orgId) {
+    if (!S.me) return h('div', { class: 'page stack-l' }, pageHead(t('impact_h1'), t('impact_anon_sub')), signInPrompt(t('signin_impact')));
     const choices = [{ id: '', name: t('my_giving') }, ...S.orgs.map((o) => ({ id: o.id, name: o.name }))];
     const current = orgId || '';
-    const sel = choices.length > 1 ? select('who', choices.map((c) => [c.id, c.name]), current, { 'aria-label': t('impact_for') }) : null;
+    const sel = choices.length > 1 ? select('who', choices.map((c) => [c.id, c.name]), current) : null;
     if (sel) sel.addEventListener('change', () => go(sel.value ? `#/impact/${sel.value}` : '#/impact'));
     const out = h('div', { class: 'page stack-l' });
+    // The "whose impact" picker sits above the title so a long organisation name never squeezes the heading.
+    if (sel) out.append(h('div', { class: 'no-print picker' }, field(t('impact_for'), sel)));
     const today = fmtDate(new Date().toISOString(), true);
     if (!current) {
       const d = await api('GET', '/api/me/impact');
       const x = d.totals;
       out.append(h('div', { class: 'print-head' }, h('b', {}, 'Pahunch'), ' · ', t('report_for', { name: S.me.name, d: today })));
-      out.append(pageHead(t('impact_h1'), t('impact_me_sub'), [sel ? h('div', { class: 'no-print', style: { minWidth: '200px' } }, sel) : null]));
+      out.append(pageHead(t('impact_h1'), t('impact_me_sub')));
       out.append(h('div', { class: 'tiles t4' },
         tile(x.items, t('i_items')), tile(x.orgs_helped, t('i_orgs')), tile(x.plates, t('i_plates')), tile(x.people, t('i_people'))));
       if (x.promised || x.kg || x.runs) out.append(h('p', { class: 'small muted' }, [x.promised ? t('i_promised', { n: fmtNum(x.promised) }) : null, x.kg ? t('i_kg', { n: fmtNum(x.kg) }) : null, x.runs ? t('i_runs', { n: fmtNum(x.runs) }) : null].filter(Boolean).join(' · ')));
@@ -1619,10 +1729,15 @@
     const o = d.org;
     const x = d.totals;
     out.append(h('div', { class: 'print-head' }, h('b', {}, 'Pahunch'), ' · ', t('report_for', { name: o.name, d: today })));
-    out.append(pageHead(o.name, o.kind === 'ngo' ? t('impact_ngo_sub') : t('impact_team_sub'), [sel ? h('div', { class: 'no-print', style: { minWidth: '200px' } }, sel) : null]));
+    out.append(pageHead(o.name, o.kind === 'ngo' ? t('impact_ngo_sub') : t('impact_team_sub')));
     if (o.kind === 'ngo') {
-      out.append(h('div', { class: 'tiles t4' }, tile(x.plates, t('i_meals')), tile(x.people, t('i_people')), tile(x.items, t('i_items_recv')), tile(x.donors, t('i_donors'))));
-      out.append(h('p', { class: 'small muted' }, [t('i_kg', { n: fmtNum(x.kg) }), t('i_pickups', { n: fmtNum(x.pickups) }), t('i_needs_done', { n: fmtNum(x.needs_done) }), t('i_volunteers', { n: fmtNum(x.volunteers) })].join(' · ')));
+      // A shelter that rescues food sees meals first. A school that only takes items never sees a row of food zeros.
+      if (x.plates || x.pickups) {
+        out.append(h('div', { class: 'tiles t4' }, tile(x.plates, t('i_meals')), tile(x.people, t('i_people')), tile(x.items, t('i_items_recv')), tile(x.donors, t('i_donors'))));
+        out.append(h('p', { class: 'small muted' }, [t('i_kg', { n: fmtNum(x.kg) }), t('i_pickups', { n: fmtNum(x.pickups) }), t('i_needs_done', { n: fmtNum(x.needs_done) }), t('i_volunteers', { n: fmtNum(x.volunteers) })].join(' · ')));
+      } else {
+        out.append(h('div', { class: 'tiles t4' }, tile(x.items, t('i_items_recv')), tile(x.donors, t('i_donors')), tile(x.needs_done, t('i_needs_done_t')), tile(x.volunteers, t('i_volunteers_t'))));
+      }
     } else {
       out.append(h('div', { class: 'tiles t4' }, tile(x.items, t('i_items')), tile(x.promised, t('i_promised_t')), tile(x.orgs_helped, t('i_orgs')), tile(x.givers, t('i_givers'))));
       out.append(h('p', { class: 'small muted' }, [t('i_needs_helped', { n: fmtNum(x.needs_helped) }), t('i_members', { n: fmtNum(x.members) })].join(' · ')));
@@ -1661,11 +1776,11 @@
       if (reset && !d.items.length) list.append(empty('bell', t('inbox_empty'), t('inbox_empty_sub')));
       list.append(...render(d.items));
       before = d.before;
-      more.replaceChildren(before ? actBtn(t('load_more'), 'block', () => load(false)) : null);
+      more.replaceChildren(...(before ? [actBtn(t('load_more'), 'block', () => load(false))] : []));
     };
     return load(true).then(() => {
       if (S.unread) api('POST', '/api/inbox/read', {}).then(() => { S.unread = 0; paintBell(); }).catch(() => {});
-      return h('div', { class: 'page stack' }, pageHead(t('inbox'), t('inbox_sub')), list, more);
+      return h('div', { class: 'page stack' }, pageHead(t('inbox'), t('inbox_sub')), pushCard(), list, more);
     });
   }
 
@@ -1689,7 +1804,8 @@
       if (cityChanged) connectLive();
     });
     out.append(form);
-    out.append(h('div', { class: 'card stack' }, h('h2', {}, t('language')), PA.langSwitch(langChanged)));
+    out.append(h('div', { class: 'card langrow' }, h('h2', {}, t('language')), PA.langSwitch(langChanged)));
+    out.append(pushCard());
     if (!me.isDemo) {
       const pw = h('form', { class: 'card pad-l formcard', novalidate: true },
         h('h2', {}, t('change_password')),
@@ -1706,11 +1822,7 @@
       onSubmit(rc, async (v) => { const r = await api('POST', '/api/auth/recovery', v); rc.querySelector('[name=current]').value = ''; rcHolder.replaceChildren(recoveryBlock(r.recoveryCode)); });
       out.append(rc);
     }
-    out.append(h('div', { class: 'btns' }, actBtn(me.isDemo ? t('leave_demo') : t('sign_out'), 'danger', async () => {
-      if (me.isDemo) await api('POST', '/api/demo/leave', {}); else await api('POST', '/api/auth/signout', {});
-      try { Object.keys(localStorage).filter((k) => k.startsWith('pa_slip_')).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
-      location.href = '/';
-    })));
+    out.append(h('div', { class: 'btns' }, actBtn(me.isDemo ? t('leave_demo') : t('sign_out'), 'danger', leaveOrSignOut)));
     return out;
   }
 
@@ -1813,7 +1925,7 @@
     const links = [];
     const link = (href, ic, label, sub) => h('a', { class: 'card', href }, h('div', { class: 'row' }, icon(ic), h('div', { class: 'grow' }, h('b', {}, label), sub ? h('div', { class: 'small muted' }, sub) : null), icon('chev', 's')));
     if (S.me) {
-      links.push(link('#/inbox', 'bell', t('inbox'), S.unread ? t('inbox_unread', { n: S.unread }) : null));
+      links.push(link('#/inbox', 'bell', t('inbox'), S.unread ? t('unread_n', { n: fmtNum(S.unread) }) : null));
       links.push(link('#/account', 'user', t('account'), S.me.email || t('demo_person')));
       for (const o of S.orgs) links.push(link(`#/org/${o.id}/settings`, o.kind === 'ngo' ? 'home' : 'users', o.name, t('role_' + o.role) + (o.kind === 'ngo' && o.status !== 'verified' ? ' · ' + t(o.status === 'pending' ? 'not_verified' : o.status) : '')));
       if (!ngos().length) links.push(link('#/org/new/ngo', 'shield', t('register_ngo'), t('register_ngo_sub')));
@@ -1825,16 +1937,111 @@
     }
     links.push(link('#/demo', 'flag', S.me && S.me.isDemo ? t('switch_role') : t('try_demo'), t('try_demo_sub')));
     links.push(link('/', 'globe', t('about_pahunch'), t('about_pahunch_sub')));
-    return h('div', { class: 'page stack' }, pageHead(t('nav_more'), null), h('div', { class: 'card stack mob-only' }, h('b', {}, t('language')), PA.langSwitch(langChanged)), h('div', { class: 'list' }, links),
-      S.me ? h('div', { class: 'btns' }, actBtn(S.me.isDemo ? t('leave_demo') : t('sign_out'), 'danger', async () => {
-        if (S.me.isDemo) await api('POST', '/api/demo/leave', {}); else await api('POST', '/api/auth/signout', {});
-        location.href = '/';
-      })) : null);
+    return h('div', { class: 'page stack' }, pageHead(t('nav_more'), null), h('div', { class: 'card langrow mob-only' }, h('b', {}, t('language')), PA.langSwitch(langChanged)), h('div', { class: 'list' }, links),
+      S.me ? h('div', { class: 'btns' }, actBtn(S.me.isDemo ? t('leave_demo') : t('sign_out'), 'danger', leaveOrSignOut)) : null);
   }
 
   function share(textMsg, url) {
     if (navigator.share) navigator.share({ text: textMsg, url }).catch(() => {});
     else window.open(waLink(textMsg + ' ' + url), '_blank', 'noopener');
+  }
+
+  // ---------- leaving ----------
+  // Leaving a demo brings a signed-in person back to their own account. Signing out also stops this
+  // phone's notifications and forgets saved pledge slips.
+  async function leaveOrSignOut() {
+    if (S.me && S.me.isDemo) {
+      const r = await api('POST', '/api/demo/leave', {});
+      location.href = r && r.restored ? '/app#/' : '/';
+      return;
+    }
+    await pushForget();
+    await api('POST', '/api/auth/signout', {});
+    try { Object.keys(localStorage).filter((k) => k.startsWith('pa_slip_')).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+    location.href = '/';
+  }
+
+  // ---------- phone notifications (web push) ----------
+  // A push carries no message. It wakes the service worker, which asks the API for the newest unread
+  // inbox item and shows it. The browser is tied to the person who switched it on here.
+  const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  function keyBytes(b64) {
+    const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+    const raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
+  }
+  function swReady(ms = 4000) {
+    return Promise.race([navigator.serviceWorker.ready, new Promise((res) => setTimeout(() => res(null), ms))]);
+  }
+  async function pushForget() {
+    try {
+      localStorage.removeItem('pa_push_uid');
+      if (!pushSupported()) return;
+      const reg = await swReady(1500);
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) { await api('POST', '/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
+    } catch { /* nothing to undo */ }
+  }
+  // Keeps the server's copy in step after a new sign-in on the same phone by the same person, at most once a day.
+  async function pushResync() {
+    try {
+      if (!S.me || !pushSupported() || Notification.permission !== 'granted') return;
+      if (localStorage.getItem('pa_push_uid') !== S.me.id) return;
+      const last = Number(localStorage.getItem('pa_push_sync') || 0);
+      if (Date.now() - last < 86400000) return;
+      const reg = await swReady();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (!sub) return;
+      const j = sub.toJSON();
+      await api('POST', '/api/push/subscribe', { endpoint: j.endpoint, keys: j.keys });
+      localStorage.setItem('pa_push_sync', String(Date.now()));
+    } catch { /* try again another day */ }
+  }
+  function pushCard() {
+    const box = h('div', { class: 'no-print' });
+    if (!S.me) return box;
+    if (!pushSupported()) { box.append(h('p', { class: 'small muted' }, t('push_unsupported'))); return box; }
+    (async () => {
+      let key = null;
+      try { key = (await api('GET', '/api/push/key')).key; } catch { return; }
+      if (!key) return; // not switched on for this site yet: say nothing
+      const reg = await swReady();
+      if (!reg) return;
+      const paint = async () => {
+        const sub = await reg.pushManager.getSubscription().catch(() => null);
+        const perm = Notification.permission;
+        const on = Boolean(sub) && perm === 'granted' && localStorage.getItem('pa_push_uid') === S.me.id;
+        let btn = null;
+        if (on) {
+          btn = actBtn(t('push_turn_off'), 'sm', async () => { await pushForget(); toast(t('push_stopped')); paint(); });
+        } else if (perm !== 'denied') {
+          btn = actBtn(t('push_turn_on'), 'primary sm', async () => {
+            const asked = await Notification.requestPermission();
+            if (asked !== 'granted') { toast(t('push_denied'), 'bad'); paint(); return; }
+            const fresh = sub || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
+            const j = fresh.toJSON();
+            await api('POST', '/api/push/subscribe', { endpoint: j.endpoint, keys: j.keys });
+            localStorage.setItem('pa_push_uid', S.me.id);
+            localStorage.setItem('pa_push_sync', String(Date.now()));
+            toast(t('push_done'));
+            paint();
+          });
+        }
+        box.replaceChildren(h('section', { class: 'card stack' },
+          h('div', { class: 'row' }, icon('bell'), h('h2', { class: 'grow' }, t('push_t')), on ? h('span', { class: 'chip ok' }, t('push_on_chip')) : null),
+          h('p', { class: 'small muted' }, on ? t('push_is_on') : perm === 'denied' ? t('push_denied') : t('push_sub')),
+          btn ? h('div', { class: 'btns' }, btn) : null));
+      };
+      paint();
+    })();
+    return box;
+  }
+  if ('serviceWorker' in navigator) {
+    // A tap on a notification while the app is open moves it to the right screen.
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      const go2 = e.data && e.data.go;
+      if (typeof go2 === 'string' && go2.startsWith('#/')) location.hash = go2;
+    });
   }
 
   // ---------- boot ----------
@@ -1843,7 +2050,7 @@
     renderShell();
     route();
     connectLive();
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then(() => pushResync()).catch(() => {});
   }
   boot();
 })();

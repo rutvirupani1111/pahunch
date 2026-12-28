@@ -56,12 +56,11 @@
             done ? null : h('a', { class: 'btn primary sm', href: `/app#/need/${n.id}` }, t('pub_give'))));
       })) : h('div', { class: 'empty' }, icon('box'), h('b', {}, t('pub_no_needs')))));
 
+    // Only numbers that have something in them; a new NGO gets one plain line instead of a row of zeros.
+    const stats = [[x.items, 'i_items_recv'], [x.plates, 'i_meals'], [x.people, 'i_people'], [x.donors, 'i_donors']].filter(([n]) => Number(n) > 0);
     out.append(h('section', { class: 'stack' }, h('h2', {}, t('pub_impact')),
-      h('div', { class: 'stats' },
-        h('div', { class: 'tile' }, h('span', { class: 'n' }, fmtNum(x.items)), h('span', { class: 'l' }, t('i_items_recv'))),
-        h('div', { class: 'tile' }, h('span', { class: 'n' }, fmtNum(x.plates)), h('span', { class: 'l' }, t('i_meals'))),
-        h('div', { class: 'tile' }, h('span', { class: 'n' }, fmtNum(x.people)), h('span', { class: 'l' }, t('i_people'))),
-        h('div', { class: 'tile' }, h('span', { class: 'n' }, fmtNum(x.donors)), h('span', { class: 'l' }, t('i_donors'))))));
+      stats.length ? h('div', { class: 'stats' + (stats.length < 4 ? ' s' + stats.length : '') }, stats.map(([n, key]) => h('div', { class: 'tile' }, h('span', { class: 'n' }, fmtNum(n)), h('span', { class: 'l' }, t(key)))))
+        : h('p', { class: 'muted' }, t('pub_new'))));
 
     if (d.gallery.length) {
       out.append(h('section', { class: 'stack' }, h('h2', {}, t('proof_photos')), h('div', { class: 'gallery' }, d.gallery.map((p) => h('div', { class: 'photo' },

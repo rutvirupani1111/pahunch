@@ -12,8 +12,11 @@
     else if (/^gu/i.test(navigator.language)) lang = 'gu';
   } catch { /* storage blocked */ }
 
+  // A key with a "_1" twin uses it when the count is exactly one ("1 pickup", not "1 pickups").
   function t(key, params) {
-    const row = window.PA_I18N && window.PA_I18N[key];
+    const dict = window.PA_I18N || {};
+    if (params && params.n !== undefined && String(params.n) === '1' && dict[key + '_1']) key = key + '_1';
+    const row = dict[key];
     let s = row ? (row[LANGS.indexOf(lang)] || row[0]) : key;
     if (params) s = s.replace(/\{(\w+)\}/g, (m, k) => (params[k] === undefined || params[k] === null ? '' : String(params[k])));
     return s;
@@ -180,7 +183,7 @@
     if (known) return t(key, err.data || {});
     if (err.code === 'invalid' && err.data && err.data.reason) {
       const r = 'v_' + err.data.reason;
-      if (window.PA_I18N && window.PA_I18N[r]) return t(r, { field: t('f_' + err.data.field), min: err.data.min, max: err.data.max });
+      if (window.PA_I18N && window.PA_I18N[r]) return t(r, { field: t('f_' + err.data.field), min: typeof err.data.min === 'number' ? fmtNum(err.data.min) : err.data.min, max: typeof err.data.max === 'number' ? fmtNum(err.data.max) : err.data.max });
     }
     if (err.status === 0) return t('err_offline');
     return (lang === 'en' && err.message) ? err.message : (err.message || t('err_server'));

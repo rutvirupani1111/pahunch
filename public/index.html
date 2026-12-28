@@ -13,10 +13,10 @@
 <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/img/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest">
-<link rel="stylesheet" href="/css/app.css?v=3">
-<script src="/js/i18n.js?v=1" defer></script>
-<script src="/js/ui.js?v=1" defer></script>
-<script src="/js/site.js?v=1" defer></script>
+<link rel="stylesheet" href="/css/app.css?v=4">
+<script src="/js/i18n.js?v=2" defer></script>
+<script src="/js/ui.js?v=2" defer></script>
+<script src="/js/site.js?v=2" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -39,10 +39,10 @@
           <a class="btn food" href="/app#/food/new" data-t="post_food">Post extra food</a>
           <a class="btn" href="/app#/demo" data-t="try_demo">Try the demo</a>
         </div>
-        <p class="small muted mt" data-t="l_free">Free for NGOs, donors and volunteers.</p>
+        <p class="small muted mt"><span data-t="l_free">Free for NGOs, donors and volunteers.</span> <span data-t="have_account">Already have an account?</span> <a href="/app#/signin" data-t="sign_in">Sign in</a></p>
       </div>
       <div class="mock" aria-label="Example screens">
-        <div class="row between"><span class="kicker" data-t="l_mock_head">Extra food near you</span><span class="chip">Example</span></div>
+        <div class="row between"><span class="kicker" data-t="l_mock_head">Extra food near you</span><span class="chip" data-t="l_example">Example</span></div>
         <div class="card ncard fcard">
           <div class="row between wrap"><span class="small muted">Shree Ganesh Caterers</span><span class="chip info" data-t="fs_moving">On the way</span></div>
           <div class="t" data-t="l_mock_dish">Veg pulao, dal, roti</div>
@@ -56,8 +56,8 @@
         <div class="card ncard">
           <div class="org small muted"><span data-t="l_mock_need_org">Village school, Wada, Palghar</span><span class="chip ok" data-t="verified">Verified</span></div>
           <div class="t" data-t="l_mock_need">School bags, class 5</div>
-          <div class="bar" role="img" aria-label="4 received and 3 promised out of 12"><i class="p" id="mp"></i><i class="r" id="mr"></i></div>
-          <div class="small muted">4 / 12</div>
+          <div class="bar" aria-hidden="true"><i class="p" id="mp"></i><i class="r" id="mr"></i></div>
+          <div class="small muted" data-t="l_mock_count">4 of 12 received · 3 more promised</div>
         </div>
       </div>
     </div>
