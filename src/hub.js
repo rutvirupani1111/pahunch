@@ -5,6 +5,7 @@
 // Only the Worker can reach this object: it checks the session and passes the tags in x-tags.
 
 const SOCKETS_PER_USER = 8;
+const SOCKETS_PER_ADDRESS = 30; // signed-out viewers of public pages; many people can share one address
 
 export class Hub {
   constructor(ctx, env) {
@@ -20,11 +21,15 @@ export class Hub {
       let tags = [];
       try { tags = JSON.parse(decodeURIComponent(request.headers.get('x-tags') || '[]')); } catch { tags = []; }
       tags = tags.filter((t) => typeof t === 'string' && t.length <= 200).slice(0, 10);
+      // A person (or, signed out, an address) with too many connections open loses the oldest one,
+      // never the new one, so a script cannot pile up connections here.
       const userTag = tags.find((t) => t.startsWith('u:'));
-      if (userTag) {
-        const open = this.ctx.getWebSockets(userTag);
-        // A person with too many tabs open loses the oldest connection, never the new one.
-        for (let i = 0; i <= open.length - SOCKETS_PER_USER; i++) {
+      const ipTag = userTag ? null : tags.find((t) => t.startsWith('i:'));
+      const capTag = userTag || ipTag;
+      if (capTag) {
+        const open = this.ctx.getWebSockets(capTag);
+        const max = userTag ? SOCKETS_PER_USER : SOCKETS_PER_ADDRESS;
+        for (let i = 0; i <= open.length - max; i++) {
           try { open[i].close(4000, 'too many'); } catch { /* already gone */ }
         }
       }
@@ -52,8 +57,10 @@ export class Hub {
     return new Response('not found', { status: 404 });
   }
 
+  // Phones only ever send "ping". Anything else, or anything large, closes that connection.
   async webSocketMessage(ws, message) {
-    if (message === 'ping') ws.send('pong');
+    if (message === 'ping') { ws.send('pong'); return; }
+    try { ws.close(1008, 'unexpected'); } catch { /* already closed */ }
   }
 
   async webSocketClose(ws, code) {

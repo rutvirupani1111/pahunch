@@ -6,10 +6,12 @@ import {
   httpsUrl, ymd, isoTime, coord, citySlug, slugify, distanceKm, randomId, randomToken, pledgeCode, recoveryCode,
   normaliseRecovery, sha256hex, hmac, deviceLabel, csvCell, badInput,
 } from './util.js';
-import { makeDb, rateLimit, DbError } from './db.js';
+import { makeDb, rateLimit, DbError, isTransient } from './db.js';
 import { qrSvg } from './qr.js';
 import { parseNeed, CATEGORIES } from './ai.js';
 import { seedDemo, DEMO_ROLES } from './demo.js';
+import { cleanImage } from './image.js';
+import { pushEndpointOk, pushKeysOk, vapidPublicKey, sendPushes } from './push.js';
 
 export { Hub } from './hub.js';
 export { Vault } from './vault.js';
@@ -33,6 +35,8 @@ const COOKED_MAX_HOURS = 4; // a pickup window must close within this many hours
 const GRACE_MIN = 30; // a volunteer who accepted may still pick up this long after the window closes
 const ACTIVE_PICKUPS_PER_VOLUNTEER = 3;
 const PHOTOS_PER_ITEM = 6;
+const OPEN_PLEDGES_PER_DONOR = 30; // promised but not yet delivered, at one time
+const SAME_WRITE_SECONDS = 60; // the same pledge, food post or need sent again this soon is the first one
 
 const ID = '[a-z2-9]{15}';
 const RE = {
@@ -134,28 +138,6 @@ function magicOk(b, mime) {
   return false;
 }
 
-// Drops EXIF and other APP1..APP15 blocks from a JPEG, so a phone's GPS location never leaves with a photo.
-function stripJpegMeta(b) {
-  if (!(b[0] === 0xff && b[1] === 0xd8)) return b;
-  const parts = [b.subarray(0, 2)];
-  let i = 2;
-  while (i + 4 <= b.length) {
-    if (b[i] !== 0xff) return b; // not a marker where one should be: keep the file as it is
-    const marker = b[i + 1];
-    if (marker === 0xda) { parts.push(b.subarray(i)); break; } // start of scan: the rest is image data
-    const len = (b[i + 2] << 8) | b[i + 3];
-    if (len < 2 || i + 2 + len > b.length) return b;
-    if (!(marker >= 0xe1 && marker <= 0xef)) parts.push(b.subarray(i, i + 2 + len));
-    i += 2 + len;
-  }
-  let size = 0;
-  for (const p of parts) size += p.length;
-  const out = new Uint8Array(size);
-  let off = 0;
-  for (const p of parts) { out.set(p, off); off += p.length; }
-  return out;
-}
-
 // ---------- request context ----------
 
 class Ctx {
@@ -169,7 +151,10 @@ class Ctx {
     this._session = undefined;
     this.cookies = [];
   }
-  db() { return this._db || (this._db = makeDb(this.env.DATABASE_URL)); }
+  db() {
+    const readOnly = this.request.method === 'GET' || this.request.method === 'HEAD';
+    return this._db || (this._db = makeDb(this.env.DATABASE_URL, { readOnly }));
+  }
   after(p) { try { this.exec.waitUntil(Promise.resolve(p).catch((e) => console.error('after', e && e.message))); } catch { /* local */ } }
   async ipKey() { return this._ipk || (this._ipk = await hmac(await serverKey(this.env, 'ip'), this.ip)); }
   async body() {
@@ -239,11 +224,20 @@ async function hasher(env, payload) {
 const hashPassword = async (env, pw) => (await hasher(env, { op: 'hash', password: pw })).hash;
 const checkPassword = async (env, pw, hash) => (await hasher(env, { op: 'verify', password: pw, hash: hash || '' })).ok === true;
 
+let floodWarned = false;
 async function flood(c) {
   const rl = c.env.FLOOD;
-  if (!rl || typeof rl.limit !== 'function') return;
+  if (!rl || typeof rl.limit !== 'function') {
+    if (!floodWarned) { floodWarned = true; console.warn('flood guard binding missing', typeof rl); }
+    return;
+  }
   let ok = true;
-  try { ok = (await rl.limit({ key: await c.ipKey() })).success !== false; } catch { return; }
+  try {
+    ok = (await rl.limit({ key: await c.ipKey() })).success !== false;
+  } catch (err) {
+    if (!floodWarned) { floodWarned = true; console.error('flood guard failed', err && err.message); }
+    return;
+  }
   if (!ok) throw slowDown(60);
 }
 
@@ -252,6 +246,22 @@ const isDemo = (u) => Boolean(u && u.space !== 'main');
 
 // Daily limits for demo spaces are per space, so one visitor cannot fill the free plan for everyone.
 function bucket(u, name) { return isDemo(u) ? `demo:${u.space}:${name}` : `u:${u.id}:${name}`; }
+
+// First statement of a write transaction: a second copy of the same write (a double tap, or a retry
+// after the connection dropped) waits here until the first has committed, then finds it and stops.
+const LOCK_SQL = 'select pg_advisory_xact_lock(hashtextextended($1, 0))';
+
+// Rows that no longer mean anything are cleared on about 1 in 50 API requests, after the answer is sent.
+function housekeeping(c) {
+  if (Math.random() >= 0.02 || !c.env.DATABASE_URL) return;
+  c.after(makeDb(c.env.DATABASE_URL).tx([
+    [`delete from rate_limits where window_start < now() - interval '2 days'`],
+    ['delete from sessions where expires_at < now()'],
+    [`delete from inbox where read_at < now() - interval '120 days'`],
+    [`delete from invites where expires_at < now() - interval '30 days'`],
+  ]));
+  c.after(wipeOldDemos(c));
+}
 
 // ---------- JSON shapes ----------
 
@@ -279,11 +289,16 @@ function orgFull(r) {
   };
 }
 
-function needJson(r) {
+// A shopping link sends money to a website the NGO chose. Until a reviewer has checked the NGO, only its
+// own team sees the link, so a made-up NGO cannot use a Pahunch page to send donors to a scam shop.
+const shopLocked = (r, member) => !member && r.org_status !== undefined && r.org_status !== 'verified' && Boolean(r.shop_url);
+
+function needJson(r, { member = false } = {}) {
+  const locked = shopLocked(r, member);
   const out = {
     id: r.id, orgId: r.org_id, title: r.title, category: r.category, quantity: num(r.quantity), unit: r.unit, spec: r.spec,
     forWhom: r.for_whom, neededBy: r.needed_by ? String(r.needed_by).slice(0, 10) : null, dropoff: r.dropoff, timings: r.timings,
-    shopUrl: r.shop_url, pledged: num(r.pledged), received: num(r.received), remaining: num(r.quantity) - num(r.pledged),
+    shopUrl: locked ? '' : r.shop_url, shopLocked: locked, pledged: num(r.pledged), received: num(r.received), remaining: num(r.quantity) - num(r.pledged),
     status: r.status, createdAt: iso(r.created_at),
   };
   if (r.org_name !== undefined) {
@@ -292,12 +307,15 @@ function needJson(r) {
   return out;
 }
 
-function pledgeJson(r) {
+function pledgeJson(r, { staff = false } = {}) {
   const out = {
     id: r.id, needId: r.need_id, orgId: r.org_id, qty: num(r.qty), method: r.method, note: r.note, code: r.code, status: r.status,
     receivedQty: num(r.received_qty), receivedAt: iso(r.received_at), createdAt: iso(r.created_at),
   };
-  if (r.need_title !== undefined) out.need = { id: r.need_id, title: r.need_title, unit: r.need_unit, spec: r.need_spec, status: r.need_status, dropoff: r.need_dropoff, timings: r.need_timings, shopUrl: r.need_shop_url };
+  if (r.need_title !== undefined) {
+    const shopUrl = shopLocked({ org_status: r.org_status, shop_url: r.need_shop_url }, staff) ? '' : r.need_shop_url;
+    out.need = { id: r.need_id, title: r.need_title, unit: r.need_unit, spec: r.need_spec, status: r.need_status, dropoff: r.need_dropoff, timings: r.need_timings, shopUrl };
+  }
   if (r.org_name !== undefined) out.org = { id: r.org_id, name: r.org_name, slug: r.org_slug, phone: r.org_phone || '', city: r.org_city, area: r.org_area, address: r.org_address || '' };
   if (r.donor_name !== undefined) out.donor = { name: r.donor_name || 'Former member', phone: r.donor_phone || '' };
   if (r.team_name) out.team = { id: r.team_id, name: r.team_name };
@@ -345,13 +363,26 @@ function foodJson(r, pickups = [], { full = false, viewer = null } = {}) {
 
 // ---------- notifications ----------
 
-// In-app inbox rows plus a live nudge. Never blocks or fails the action that caused it.
+// Wakes the phones of these people that asked for notifications. Food messages are marked urgent:
+// a pickup window is a matter of minutes.
+async function pushTo(c, userIds, kind) {
+  if (!userIds.length || !c.env.VAPID_PRIVATE_JWK) return;
+  const subs = await c.db().query(
+    `select ps.id, ps.endpoint from push_subs ps join sessions s on s.id_hash = ps.session_hash and s.expires_at > now()
+     where ps.user_id in (select jsonb_array_elements_text($1::jsonb)) limit 50`, [userIds]);
+  if (!subs.length) return;
+  const gone = await sendPushes(c.env, subs, { urgent: kind.startsWith('food_') });
+  if (gone.length) await c.db().query('delete from push_subs where id in (select jsonb_array_elements_text($1::jsonb))', [gone]);
+}
+
+// In-app inbox rows, a live nudge and a push. Never blocks or fails the action that caused it.
 function notifyUsers(c, actorId, userIds, kind, params, link) {
   const ids = [...new Set(userIds.filter((id) => id && id !== actorId))];
   if (!ids.length) return;
   c.after((async () => {
     await c.db().query(`insert into inbox (user_id, kind, params, link) select value, $2, $3::jsonb, $4 from jsonb_array_elements_text($1::jsonb)`, [ids, kind, params, link]);
     c.publish(ids.map((id) => 'u:' + id), { t: 'inbox' });
+    await pushTo(c, ids, kind);
   })());
 }
 
@@ -363,6 +394,7 @@ function notifyOrg(c, actorId, orgId, roles, kind, params, link) {
        where m.org_id = $1 and m.role in (select jsonb_array_elements_text($2::jsonb)) and m.user_id <> $6
        returning user_id`, [orgId, roles, kind, params, link, actorId || '']);
     c.publish(rows.map((r) => 'u:' + r.user_id), { t: 'inbox' });
+    await pushTo(c, rows.map((r) => r.user_id), kind);
   })());
 }
 
@@ -383,7 +415,10 @@ async function signup(c) {
   const em = cleanEmail(b.email);
   const pw = cleanPassword(b.password);
   const lang = oneOf(b.lang, 'lang', LANGS, 'en');
-  await c.limit([['signup:ip:' + await c.ipKey(), 86400, 10]]);
+  // Many people can share one address (a training hall's Wi-Fi, a mobile network), so the address
+  // limits are wide; they stop scripts, not a volunteer drive.
+  const ipk = await c.ipKey();
+  await c.limit([['signup:ip:h:' + ipk, 3600, 20], ['signup:ip:' + ipk, 86400, 60]]);
   const exists = await c.db().one('select 1 from users where email = $1', [em]);
   if (exists) throw conflict('email_taken', 'An account with this email already exists. Sign in instead.', { field: 'email' });
   const rc = recoveryCode();
@@ -404,13 +439,56 @@ async function signin(c) {
   const b = await c.body();
   const em = cleanEmail(b.email);
   if (typeof b.password !== 'string' || !b.password || b.password.length > 200) throw badInput('password', 'required');
-  await c.limit([['signin:ip:' + await c.ipKey(), 900, 30], ['signin:em:' + await sha256hex(em), 900, 10]]);
+  await c.limit([['signin:ip:' + await c.ipKey(), 900, 60], ['signin:em:' + await sha256hex(em), 900, 10]]);
   const user = await c.db().one(`select * from users where email = $1 and space = 'main'`, [em]);
   const ok = await checkPassword(c.env, b.password, user ? user.pw_hash : '');
   if (!user || !ok) throw new ApiError(401, 'bad_login', 'That email and password do not match. Check them and try again.');
   await createSession(c, user.id);
-  if (Math.random() < 0.05) c.after(c.db().query('delete from sessions where expires_at < now()'));
+  // A person keeps at most 20 signed-in devices; the oldest ones are signed out.
+  c.after(c.db().query(`delete from sessions where user_id = $1 and id_hash not in (select id_hash from sessions where user_id = $1 order by created_at desc limit 20)`, [user.id]));
   return json({ user: userJson(user) });
+}
+
+async function signoutOthers(c) {
+  const user = await c.auth();
+  const s = await c.session();
+  const rows = await c.db().query('delete from sessions where user_id = $1 and id_hash <> $2 returning 1', [user.id, s.hash]);
+  return json({ ok: true, signedOut: rows.length });
+}
+
+// Deletes the account and the personal details in it. Gifts already received and food already delivered
+// stay in the NGOs' records without the person's name. Open pledges are cancelled so the items count as
+// needed again, and future food posts are cancelled.
+async function deleteMe(c) {
+  const user = await c.auth();
+  if (isDemo(user)) throw forbidden('This is not available in the demo.');
+  const b = await c.body();
+  await c.limit([['pw:' + user.id, 3600, 10]]);
+  if (!(await checkPassword(c.env, String(b.password || '').slice(0, 200), user.pw_hash))) throw new ApiError(401, 'bad_password', 'Your password is not right.', { field: 'password' });
+  const adminOf = await c.db().query(
+    `select o.id, o.name, (select count(*)::int from members x where x.org_id = o.id) as people,
+       (select count(*)::int from members x where x.org_id = o.id and x.role = 'admin') as admins
+     from members m join orgs o on o.id = m.org_id where m.user_id = $1 and m.role = 'admin'`, [user.id]);
+  const blocked = adminOf.filter((o) => num(o.admins) === 1 && num(o.people) > 1);
+  if (blocked.length) {
+    throw conflict('sole_admin', `Make someone else an admin of ${blocked.map((o) => o.name).join(', ')} first. Every organisation needs one.`, { orgs: blocked.map((o) => ({ id: o.id, name: o.name })) });
+  }
+  const alone = adminOf.filter((o) => num(o.people) === 1).map((o) => o.id);
+  await c.db().tx([
+    [LOCK_SQL, ['user:' + user.id]],
+    [`with p as (update pledges set status = 'cancelled' where donor_id = $1 and status = 'pledged' returning need_id, qty)
+      update needs n set pledged = n.pledged - s.q from (select need_id, sum(qty)::int as q from p group by need_id) s where n.id = s.need_id`, [user.id]],
+    [`update food_pickups set status = 'claimed', volunteer_id = null, accepted_at = null where volunteer_id = $1 and status = 'on_way'`, [user.id]],
+    [`update food_pickups set status = 'cancelled' where status in ('claimed', 'on_way')
+       and post_id in (select id from food_posts where donor_id = $1 and status = 'open' and pickup_by > now())`, [user.id]],
+    [`update food_posts set status = 'cancelled', remaining = 0 where donor_id = $1 and status = 'open' and pickup_by > now()`, [user.id]],
+    [`update food_posts set contact_phone = '', address = '', notes = '', lat = null, lng = null where donor_id = $1`, [user.id]],
+    ['delete from orgs where id in (select jsonb_array_elements_text($1::jsonb))', [alone]],
+    ['delete from users where id = $1', [user.id]],
+  ]);
+  for (const orgId of alone) c.after(vaultStub(c, 'v:' + orgId).fetch('https://vault/wipe', { method: 'POST' }));
+  c.cookies.push(cookie(c.env, cookieNames(c.env).sid, '', 0));
+  return json({ ok: true });
 }
 
 async function signout(c) {
@@ -538,19 +616,41 @@ async function createOrg(c) {
   const b = await c.body();
   const kind = oneOf(b.kind, 'kind', ['ngo', 'team']);
   const f = orgFields(b, kind);
-  await c.limit([[bucket(user, 'org'), 86400, isDemo(user) ? 5 : 5]]);
+  // The same organisation sent twice in ten minutes (a double tap, or "try again" after a dropped
+  // connection) is the one already made.
+  const same = `select o.*, 'admin' as my_role from orgs o where o.created_by = $1 and o.kind = $2 and lower(o.name) = lower($3)
+    and o.created_at > now() - interval '10 minutes' order by o.created_at desc limit 1`;
+  const earlier = await c.db().one(same, [user.id, kind, f.name]);
+  if (earlier) return json({ org: orgFull(earlier), duplicate: true });
+  const limits = [[bucket(user, 'org'), 86400, 5]];
+  if (!isDemo(user)) limits.push(['org:ip:' + await c.ipKey(), 86400, 30]);
+  await c.limit(limits);
   const id = randomId('o');
   const base = slugify(f.name) || (kind === 'ngo' ? 'ngo' : 'team');
-  const slug = (isDemo(user) ? 'demo-' : '') + base + '-' + randomId('', 4);
   const status = kind === 'ngo' ? 'pending' : 'active';
-  await c.db().tx([
+  const insert = () => c.db().tx([
+    [LOCK_SQL, ['org:' + user.id]],
     [`insert into orgs (id, space, kind, slug, name, org_type, city, city_slug, area, address, phone, about, accepts_items, accepts_cooked, accepts_ration,
       cap_plates, cap_kg, darpan_id, reg_12a, reg_80g, lat, lng, status, created_by)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
-    [id, user.space, kind, slug, f.name, f.orgType, f.city, citySlug(f.city), f.area, f.address, f.phone, f.about, f.acceptsItems, f.acceptsCooked, f.acceptsRation,
-      f.capPlates, f.capKg, f.darpanId, f.reg12a, f.reg80g, f.lat, f.lng, status, user.id]],
-    ['insert into members (org_id, user_id, role) values ($1, $2, $3)', [id, user.id, 'admin']],
+      select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24
+      where not exists (select 1 from orgs o where o.created_by = $24 and o.kind = $3 and lower(o.name) = lower($5) and o.created_at > now() - interval '10 minutes')
+      returning id`,
+    [id, user.space, kind, (isDemo(user) ? 'demo-' : '') + base + '-' + randomId('', 4), f.name, f.orgType, f.city, citySlug(f.city), f.area, f.address, f.phone, f.about,
+      f.acceptsItems, f.acceptsCooked, f.acceptsRation, f.capPlates, f.capKg, f.darpanId, f.reg12a, f.reg80g, f.lat, f.lng, status, user.id]],
+    [`insert into members (org_id, user_id, role) select $1, $2, 'admin' where exists (select 1 from orgs where id = $1)`, [id, user.id]],
   ]);
+  let made;
+  try {
+    [, made] = await insert();
+  } catch (err) {
+    if (!(err instanceof DbError && err.code === '23505')) throw err;
+    [, made] = await insert(); // two web addresses alike: try a fresh one once
+  }
+  if (!made.length) {
+    const first = await c.db().one(same, [user.id, kind, f.name]);
+    if (first) return json({ org: orgFull(first), duplicate: true });
+    throw new ApiError(503, 'busy', 'We could not save this just now. Please try again.');
+  }
   if (kind === 'ngo') {
     c.after((async () => {
       const admins = await c.db().query(`select id from users where space = $1 and (is_admin or demo_role = 'reviewer')`, [user.space]);
@@ -581,7 +681,9 @@ async function updateOrg(c, [orgId]) {
   // A new name or new registration numbers on a verified NGO go back to the review queue.
   let status = org.status;
   let reReview = false;
-  if (org.kind === 'ngo' && org.status === 'verified' && (f.name !== org.name || f.darpanId !== org.darpan_id || f.reg12a !== org.reg_12a || f.reg80g !== org.reg_80g)) {
+  // A new city also goes back: food posts are offered to NGOs by city.
+  if (org.kind === 'ngo' && org.status === 'verified' && (f.name !== org.name || f.darpanId !== org.darpan_id || f.reg12a !== org.reg_12a
+    || f.reg80g !== org.reg_80g || citySlug(f.city) !== org.city_slug)) {
     status = 'pending';
     reReview = true;
   }
@@ -630,8 +732,16 @@ async function updateMember(c, [orgId, userId]) {
     const admins = await c.db().one(`select count(*)::int as n from members where org_id = $1 and role = 'admin'`, [orgId]);
     if (num(admins.n) <= 1) throw conflict('last_admin', 'Add another admin before you change your own role.');
   }
-  const row = await c.db().one('update members set role = $3 where org_id = $1 and user_id = $2 returning user_id', [orgId, userId, role]);
-  if (!row) throw notFound('member');
+  // The last admin can never be turned into someone else, even when two admins change each other at once.
+  const row = await c.db().one(
+    `update members set role = $3 where org_id = $1 and user_id = $2
+       and ($3 = 'admin' or role <> 'admin' or (select count(*) from members x where x.org_id = $1 and x.role = 'admin') > 1)
+     returning user_id`, [orgId, userId, role]);
+  if (!row) {
+    const still = await c.db().one('select role from members where org_id = $1 and user_id = $2', [orgId, userId]);
+    if (still) throw conflict('last_admin', 'Add another admin before you change this role.');
+    throw notFound('member');
+  }
   return json({ ok: true });
 }
 
@@ -773,14 +883,28 @@ async function createNeed(c, [orgId]) {
   if (org.status === 'suspended' || org.status === 'rejected') throw forbidden('Your organisation cannot post needs right now. See the note on your profile.');
   const b = await c.body();
   const f = needFields(b);
+  const same = `select * from needs where org_id = $1 and created_by = $2 and title = $3 and quantity = $4 and status = 'open'
+    and created_at > now() - make_interval(secs => ${SAME_WRITE_SECONDS}) order by created_at desc limit 1`;
+  const earlier = await c.db().one(same, [orgId, user.id, f.title, f.quantity]);
+  if (earlier) return json({ need: needJson(earlier), duplicate: true });
   await c.limit([[bucket(user, 'need:' + orgId), 86400, 60]]);
   const id = randomId('n');
-  const row = await c.db().one(
-    `insert into needs (id, space, org_id, title, category, quantity, unit, spec, for_whom, needed_by, dropoff, timings, shop_url, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning *`,
-    [id, org.space, orgId, f.title, f.category, f.quantity, f.unit, f.spec, f.forWhom, f.neededBy, f.dropoff, f.timings, f.shopUrl, user.id]);
+  const [, rows] = await c.db().tx([
+    [LOCK_SQL, ['need:' + orgId]],
+    [`insert into needs (id, space, org_id, title, category, quantity, unit, spec, for_whom, needed_by, dropoff, timings, shop_url, created_by)
+      select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14
+      where not exists (select 1 from needs d where d.org_id = $3 and d.created_by = $14 and d.title = $4 and d.quantity = $6 and d.status = 'open'
+        and d.created_at > now() - make_interval(secs => ${SAME_WRITE_SECONDS}))
+      returning *`,
+    [id, org.space, orgId, f.title, f.category, f.quantity, f.unit, f.spec, f.forWhom, f.neededBy, f.dropoff, f.timings, f.shopUrl, user.id]],
+  ]);
+  if (!rows.length) {
+    const first = await c.db().one(same, [orgId, user.id, f.title, f.quantity]);
+    if (first) return json({ need: needJson(first), duplicate: true });
+    throw new ApiError(503, 'busy', 'We could not save this just now. Please try again.');
+  }
   c.publish(['o:' + orgId, 'p:' + orgId], { t: 'need', id });
-  return json({ need: needJson(row) }, 201);
+  return json({ need: needJson(rows[0]) }, 201);
 }
 
 async function needAccess(c, needId, roles) {
@@ -809,7 +933,7 @@ async function updateNeed(c, [needId]) {
 async function closeNeed(c, [needId]) {
   const { need, user } = await needAccess(c, needId, ['admin', 'staff']);
   const row = await c.db().one(`update needs set status = 'closed', closed_at = now() where id = $1 and status = 'open' returning *`, [needId]);
-  if (!row) throw conflict('not_open', 'This need is already closed.');
+  if (!row) return json({ need: needJson(await c.db().one('select * from needs where id = $1', [needId])), already: true }); // closed or completed already
   const donors = await c.db().query(`select distinct donor_id from pledges where need_id = $1 and status = 'pledged'`, [needId]);
   notifyUsers(c, user.id, donors.map((d) => d.donor_id), 'need_closed', { item: need.title }, `#/need/${needId}`);
   c.publish(['o:' + need.org_id, 'p:' + need.org_id], { t: 'need', id: needId });
@@ -819,7 +943,11 @@ async function closeNeed(c, [needId]) {
 async function reopenNeed(c, [needId]) {
   const { need } = await needAccess(c, needId, ['admin', 'staff']);
   const row = await c.db().one(`update needs set status = 'open', closed_at = null where id = $1 and status = 'closed' and received < quantity returning *`, [needId]);
-  if (!row) throw conflict('cannot_reopen', 'This need cannot be opened again. Post a new one instead.');
+  if (!row) {
+    const now = await c.db().one('select * from needs where id = $1', [needId]);
+    if (now.status === 'open') return json({ need: needJson(now), already: true });
+    throw conflict('cannot_reopen', 'This need cannot be opened again. Post a new one instead.');
+  }
   c.publish(['o:' + need.org_id, 'p:' + need.org_id], { t: 'need', id: needId });
   return json({ need: needJson(row) });
 }
@@ -841,6 +969,7 @@ async function browseNeeds(c) {
   const city = citySlug(q.get('city') || '');
   const category = CATEGORIES.includes(q.get('category')) ? q.get('category') : '';
   const search = (q.get('q') || '').trim().slice(0, 60);
+  const area = (q.get('area') || '').trim().slice(0, 60);
   const withPending = q.get('all') === '1';
   const cur = cursorParts(q.get('cursor'));
   const rows = await c.db().query(
@@ -850,8 +979,9 @@ async function browseNeeds(c) {
        and ($3 = '' or o.city_slug = $3) and ($4 = '' or n.category = $4)
        and ($5 = '' or n.title ilike '%' || $5 || '%' or n.spec ilike '%' || $5 || '%' or o.name ilike '%' || $5 || '%')
        and ($6::timestamptz is null or (n.created_at, n.id) < ($6::timestamptz, $7))
+       and ($8 = '' or o.area ilike '%' || $8 || '%')
      order by n.created_at desc, n.id desc limit ${PAGE + 1}`,
-    [space, withPending ? 'pending' : 'verified', city, category, likeEscape(search), cur ? cur.at : null, cur ? cur.id : '']);
+    [space, withPending ? 'pending' : 'verified', city, category, likeEscape(search), cur ? cur.at : null, cur ? cur.id : '', likeEscape(area)]);
   return json({ needs: rows.slice(0, PAGE).map(needJson), cursor: nextCursor(rows) });
 }
 
@@ -865,25 +995,28 @@ async function cities(c) {
   return json({ cities: rows.map((r) => ({ slug: r.slug, name: r.city, needs: num(r.needs) })) });
 }
 
-async function canSeePhoto(c, user, p) {
-  if (p.is_public) return true;
-  if (!user || user.space !== p.space) return false;
-  if (p.uploaded_by === user.id) return true;
-  const row = await c.db().one(
-    `select
-      exists (select 1 from members m where m.org_id = $1 and m.user_id = $2) as member,
-      case $3
-        when 'pledge' then exists (select 1 from pledges x where x.id = $4 and x.donor_id = $2)
-        when 'need' then exists (select 1 from pledges x where x.need_id = $4 and x.donor_id = $2 and x.status <> 'cancelled')
-        else exists (select 1 from food_pickups k join food_posts f on f.id = k.post_id where k.id = $4 and (f.donor_id = $2 or k.volunteer_id = $2))
-      end as linked`, [p.org_id, user.id, p.ref_type, p.ref_id]);
-  return Boolean(row && (row.member || row.linked));
+// Who may see a private photo: the person who took it; the NGO's admin and staff; the donor of that
+// pledge or of any pledge to that need; for food photos, the food donor, the volunteer and anyone in the
+// NGO. Worked out for a whole list in one query.
+async function visiblePhotos(c, user, rows) {
+  const ask = rows.filter((p) => !p.is_public && user && p.space === user.space && p.uploaded_by !== user.id);
+  let allowed = new Set();
+  if (ask.length) {
+    const ok = await c.db().query(
+      `select x.id from jsonb_to_recordset($2::jsonb) as x(id text, org_id text, ref_type text, ref_id text)
+       where exists (select 1 from members m where m.org_id = x.org_id and m.user_id = $1 and (m.role in ('admin', 'staff') or x.ref_type in ('pickup', 'delivery')))
+         or (x.ref_type = 'pledge' and exists (select 1 from pledges p where p.id = x.ref_id and p.donor_id = $1))
+         or (x.ref_type = 'need' and exists (select 1 from pledges p where p.need_id = x.ref_id and p.donor_id = $1 and p.status <> 'cancelled'))
+         or (x.ref_type in ('pickup', 'delivery') and exists (select 1 from food_pickups k join food_posts f on f.id = k.post_id
+               where k.id = x.ref_id and (f.donor_id = $1 or k.volunteer_id = $1)))`,
+      [user.id, ask.map((p) => ({ id: p.id, org_id: p.org_id, ref_type: p.ref_type, ref_id: p.ref_id }))]);
+    allowed = new Set(ok.map((r) => r.id));
+  }
+  return rows.filter((p) => p.is_public || (user && p.space === user.space && (p.uploaded_by === user.id || allowed.has(p.id)))).map(photoJson);
 }
 
-async function visiblePhotos(c, user, rows) {
-  const out = [];
-  for (const p of rows) if (await canSeePhoto(c, user, p)) out.push(photoJson(p));
-  return out;
+async function canSeePhoto(c, user, p) {
+  return (await visiblePhotos(c, user, [p])).length > 0;
 }
 
 async function getNeed(c, [needId]) {
@@ -907,9 +1040,9 @@ async function getNeed(c, [needId]) {
     [`select o.id, o.name from members m join orgs o on o.id = m.org_id where m.user_id = $1 and o.kind = 'team'`, [user ? user.id : '']],
   ]);
   return json({
-    need: needJson(row), role,
+    need: needJson(row, { member: Boolean(role) }), role,
     pledges: pledges.map((p) => {
-      const j = pledgeJson(p);
+      const j = pledgeJson(p, { staff });
       if (!staff) delete j.donor;
       return j;
     }),
@@ -934,7 +1067,7 @@ async function orgNeeds(c, [orgId]) {
 
 const PLEDGE_SELECT = `select p.*, n.title as need_title, n.unit as need_unit, n.spec as need_spec, n.status as need_status, n.dropoff as need_dropoff,
   n.timings as need_timings, n.shop_url as need_shop_url, o.name as org_name, o.slug as org_slug, o.phone as org_phone, o.city as org_city,
-  o.area as org_area, o.address as org_address, u.name as donor_name, u.phone as donor_phone, t.name as team_name
+  o.area as org_area, o.address as org_address, o.status as org_status, u.name as donor_name, u.phone as donor_phone, t.name as team_name
   from pledges p join needs n on n.id = p.need_id join orgs o on o.id = p.org_id left join users u on u.id = p.donor_id left join orgs t on t.id = p.team_id`;
 
 async function createPledge(c, [needId]) {
@@ -951,25 +1084,44 @@ async function createPledge(c, [needId]) {
     if (!t) throw badInput('teamId', 'choice');
     teamId = t.id;
   }
-  await c.limit([[bucket(user, 'pledge'), 86400, 30]]);
-  const insert = (id, code) => c.db().query(
-    `with n as (
+  // The same pledge sent again within a minute (a double tap, or "try again" after a dropped connection)
+  // is the one already made, not a second promise.
+  const same = `${PLEDGE_SELECT} where p.donor_id = $1 and p.need_id = $2 and p.qty = $3 and p.method = $4 and p.team_id is not distinct from $5
+    and p.status = 'pledged' and p.created_at > now() - make_interval(secs => ${SAME_WRITE_SECONDS}) order by p.created_at desc limit 1`;
+  const sameArgs = [user.id, needId, qty, method, teamId];
+  const earlier = await c.db().one(same, sameArgs);
+  if (earlier) return json({ pledge: pledgeJson(earlier), duplicate: true });
+  const limits = [[bucket(user, 'pledge'), 86400, 30]];
+  if (!isDemo(user)) limits.push(['pledge:ip:' + await c.ipKey(), 86400, 200]);
+  await c.limit(limits);
+  const open = await c.db().one(`select count(*)::int as n from pledges where donor_id = $1 and status = 'pledged'`, [user.id]);
+  if (num(open.n) >= OPEN_PLEDGES_PER_DONOR) {
+    throw conflict('too_many_open', `You have ${OPEN_PLEDGES_PER_DONOR} pledges still to deliver. Deliver or cancel some before you promise more.`, { max: OPEN_PLEDGES_PER_DONOR });
+  }
+  const id = randomId('p');
+  const insert = (code) => c.db().tx([
+    [LOCK_SQL, [`pledge:${user.id}:${needId}`]],
+    [`with n as (
        update needs set pledged = pledged + $2
        where id = $1 and space = $3 and status = 'open' and pledged + $2 <= quantity
          and exists (select 1 from orgs o where o.id = needs.org_id and o.status in ('verified', 'pending'))
-       returning id, org_id, title, unit)
+         and not exists (select 1 from pledges d where d.donor_id = $5 and d.need_id = $1 and d.qty = $2 and d.method = $7 and d.team_id is not distinct from $6
+           and d.status = 'pledged' and d.created_at > now() - make_interval(secs => ${SAME_WRITE_SECONDS}))
+       returning id, org_id)
      insert into pledges (id, space, need_id, org_id, donor_id, team_id, qty, method, note, code)
      select $4, $3, n.id, n.org_id, $5, $6, $2, $7, $8, $9 from n returning id, org_id`,
-    [needId, qty, user.space, id, user.id, teamId, method, note, code]);
+    [needId, qty, user.space, id, user.id, teamId, method, note, code]],
+  ]);
   let rows;
-  const id = randomId('p');
   try {
-    rows = await insert(id, pledgeCode());
+    [, rows] = await insert(pledgeCode());
   } catch (err) {
     if (!(err instanceof DbError && err.code === '23505')) throw err;
-    rows = await insert(id, pledgeCode()); // two codes alike in one space: try a fresh one once
+    [, rows] = await insert(pledgeCode()); // two codes alike in one space: try a fresh one once
   }
   if (!rows.length) {
+    const first = await c.db().one(same, sameArgs);
+    if (first) return json({ pledge: pledgeJson(first), duplicate: true });
     const n = await c.db().one(`select n.status, n.quantity, n.pledged, n.space, o.status as org_status from needs n join orgs o on o.id = n.org_id where n.id = $1`, [needId]);
     if (!n || n.space !== user.space) throw notFound('need');
     if (n.status !== 'open' || !['verified', 'pending'].includes(n.org_status)) throw conflict('not_open', 'This need is no longer taking pledges.');
@@ -994,10 +1146,13 @@ async function pledgeAccess(c, pledgeId) {
   return { pledge: row, user, staff };
 }
 
+// After a write found nothing to change: the pledge as it is now, to tell "already done" from "too late".
+const pledgeNow = (c, pledgeId) => c.db().one('select p.status, n.status as need_status from pledges p join needs n on n.id = p.need_id where p.id = $1', [pledgeId]);
+
 async function getPledge(c, [pledgeId]) {
   const { pledge, user, staff } = await pledgeAccess(c, pledgeId);
   const photos = await c.db().query(`select * from photos where (ref_type = 'pledge' and ref_id = $1) or (ref_type = 'need' and ref_id = $2) order by created_at desc limit 20`, [pledgeId, pledge.need_id]);
-  const j = pledgeJson(pledge);
+  const j = pledgeJson(pledge, { staff });
   if (!staff) j.donor = { name: pledge.donor_name, phone: '' };
   return json({ pledge: j, isDonor: pledge.donor_id === user.id, isStaff: staff, photos: await visiblePhotos(c, user, photos) });
 }
@@ -1007,7 +1162,7 @@ async function myPledges(c) {
   const cur = cursorParts(c.url.searchParams.get('cursor'));
   const rows = await c.db().query(`${PLEDGE_SELECT} where p.donor_id = $1 and ($2::timestamptz is null or (p.created_at, p.id) < ($2::timestamptz, $3))
     order by p.created_at desc, p.id desc limit ${PAGE + 1}`, [user.id, cur ? cur.at : null, cur ? cur.id : '']);
-  return json({ pledges: rows.slice(0, PAGE).map(pledgeJson), cursor: nextCursor(rows) });
+  return json({ pledges: rows.slice(0, PAGE).map((r) => pledgeJson(r)), cursor: nextCursor(rows) });
 }
 
 async function orgPledges(c, [orgId]) {
@@ -1023,7 +1178,7 @@ async function orgPledges(c, [orgId]) {
       and ($5::timestamptz is null or (p.created_at, p.id) < ($5::timestamptz, $6))
      order by p.created_at desc, p.id desc limit ${PAGE + 1}`,
     [orgId, status, likeEscape(search), codeLike, cur ? cur.at : null, cur ? cur.id : '']);
-  return json({ pledges: rows.slice(0, PAGE).map(pledgeJson), cursor: nextCursor(rows) });
+  return json({ pledges: rows.slice(0, PAGE).map((r) => pledgeJson(r, { staff: true })), cursor: nextCursor(rows) });
 }
 
 async function cancelPledge(c, [pledgeId]) {
@@ -1033,7 +1188,10 @@ async function cancelPledge(c, [pledgeId]) {
     `with p as (update pledges set status = 'cancelled' where id = $1 and donor_id = $2 and status = 'pledged' returning need_id, qty),
       n as (update needs x set pledged = x.pledged - p.qty from p where x.id = p.need_id returning x.id)
      select need_id from p`, [pledgeId, user.id]);
-  if (!rows.length) throw conflict('not_pledged', 'This pledge can no longer be cancelled. The NGO may have already marked it.');
+  if (!rows.length) {
+    if ((await pledgeNow(c, pledgeId)).status === 'cancelled') return json({ ok: true, already: true });
+    throw conflict('not_pledged', 'This pledge can no longer be cancelled. The NGO may have already marked it.');
+  }
   notifyOrg(c, user.id, pledge.org_id, ['admin', 'staff'], 'pledge_cancelled', { donor: user.name, qty: num(pledge.qty), unit: pledge.need_unit, item: pledge.need_title }, `#/need/${pledge.need_id}`);
   c.publish(['o:' + pledge.org_id, 'p:' + pledge.org_id, 'u:' + user.id], { t: 'need', id: pledge.need_id });
   return json({ ok: true });
@@ -1051,7 +1209,11 @@ async function receivePledge(c, [pledgeId]) {
               closed_at = case when x.status = 'open' and x.received + $3 >= x.quantity then now() else x.closed_at end
             from p where x.id = p.need_id returning x.id, x.status)
      select n.status from n`, [pledgeId, pledge.org_id, got]);
-  if (!rows.length) throw conflict('not_pledged', 'This pledge was already marked or cancelled.');
+  if (!rows.length) {
+    const now = await pledgeNow(c, pledgeId);
+    if (now.status === 'received') return json({ ok: true, already: true, needStatus: now.need_status });
+    throw conflict('not_pledged', 'This pledge was already marked or cancelled.');
+  }
   notifyUsers(c, user.id, [pledge.donor_id], 'pledge_received', { org: pledge.org_name, qty: got, unit: pledge.need_unit, item: pledge.need_title }, `#/pledge/${pledgeId}`);
   if (rows[0].status === 'fulfilled') {
     const donors = await c.db().query(`select distinct donor_id from pledges where need_id = $1 and status = 'received' and donor_id <> $2`, [pledge.need_id, pledge.donor_id || '']);
@@ -1068,7 +1230,10 @@ async function notReceived(c, [pledgeId]) {
     `with p as (update pledges set status = 'not_received' where id = $1 and org_id = $2 and status = 'pledged' returning need_id, qty),
       n as (update needs x set pledged = x.pledged - p.qty from p where x.id = p.need_id returning x.id)
      select need_id from p`, [pledgeId, pledge.org_id]);
-  if (!rows.length) throw conflict('not_pledged', 'This pledge was already marked or cancelled.');
+  if (!rows.length) {
+    if ((await pledgeNow(c, pledgeId)).status === 'not_received') return json({ ok: true, already: true });
+    throw conflict('not_pledged', 'This pledge was already marked or cancelled.');
+  }
   notifyUsers(c, user.id, [pledge.donor_id], 'pledge_not_received', { org: pledge.org_name, item: pledge.need_title }, `#/pledge/${pledgeId}`);
   c.publish(['o:' + pledge.org_id, 'p:' + pledge.org_id, 'u:' + pledge.donor_id], { t: 'need', id: pledge.need_id });
   return json({ ok: true });
@@ -1125,16 +1290,37 @@ async function uploadPhoto(c) {
   if (!isDemo(user)) limits.push(['photo:ip:' + await c.ipKey(), 86400, 120]);
   await c.limit(limits);
 
-  let bytes = await readCapped(c.request, MAX_PHOTO);
-  if (!magicOk(bytes, mime)) throw new ApiError(415, 'bad_photo', 'This file is not a photo we can use. Send a JPG, PNG or WebP photo.');
-  if (mime === 'image/jpeg') bytes = stripJpegMeta(bytes);
+  const raw = await readCapped(c.request, MAX_PHOTO);
+  const bytes = magicOk(raw, mime) ? cleanImage(raw, mime) : null;
+  if (!bytes) throw new ApiError(415, 'bad_photo', 'This file is not a photo we can use. Send a JPG, PNG or WebP photo.');
+  // The same file sent twice for the same item (a double tap, or a retry on a slow network) is kept once.
+  const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((x) => x.toString(16).padStart(2, '0')).join('');
+  const sameFile = () => c.db().one('select * from photos where ref_type = $1 and ref_id = $2 and sha = $3', [refType, refId, sha]);
+  const earlier = await sameFile();
+  if (earlier) return json({ photo: photoJson(earlier), duplicate: true });
   const id = randomId('h');
   const vault = isDemo(user) ? 'v:' + user.space : 'v:' + orgId;
-  const put = await vaultStub(c, vault).fetch(`https://vault/b/${id}`, { method: 'PUT', body: bytes, headers: { 'x-mime': mime } });
-  if (!put.ok) throw new ApiError(503, 'busy', 'We could not save the photo just now. Please try again.');
-  const row = await c.db().one(
-    `insert into photos (id, space, org_id, uploaded_by, ref_type, ref_id, vault, mime, bytes, is_public) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
-    [id, user.space, orgId, user.id, refType, refId, vault, mime, bytes.length, isPublic]);
+  let put;
+  try {
+    put = await vaultStub(c, vault).fetch(`https://vault/b/${id}`, { method: 'PUT', body: bytes, headers: { 'x-mime': mime } });
+  } catch {
+    put = null;
+  }
+  if (!put || !put.ok) throw new ApiError(503, 'busy', 'We could not save the photo just now. Please try again.');
+  let row;
+  try {
+    row = await c.db().one(
+      `insert into photos (id, space, org_id, uploaded_by, ref_type, ref_id, vault, mime, bytes, is_public, sha) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,
+      [id, user.space, orgId, user.id, refType, refId, vault, mime, bytes.length, isPublic, sha]);
+  } catch (err) {
+    // The photo row was not saved, so its bytes go too: no file is ever kept without a row that guards it.
+    c.after(vaultStub(c, vault).fetch(`https://vault/b/${id}`, { method: 'DELETE' }));
+    if (err instanceof DbError && err.code === '23505') {
+      const first = await sameFile();
+      if (first) return json({ photo: photoJson(first), duplicate: true });
+    }
+    throw err;
+  }
   if (refType === 'pledge' || refType === 'need') notifyUsers(c, user.id, notifyIds, 'proof_added', { org: orgName, item: label }, link);
   c.publish(['o:' + orgId, 'p:' + orgId, ...notifyIds.map((i) => 'u:' + i)], { t: refType === 'pickup' || refType === 'delivery' ? 'food' : 'need', id: refId });
   return json({ photo: photoJson(row) }, 201);
@@ -1153,6 +1339,7 @@ async function getPhoto(c, [photoId]) {
     headers: {
       'Content-Type': p.mime, 'Cache-Control': p.is_public ? 'public, max-age=86400' : 'private, max-age=86400',
       'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin',
+      'Strict-Transport-Security': 'max-age=31536000', 'Content-Disposition': 'inline',
     },
   });
 }
@@ -1190,9 +1377,23 @@ async function deletePhoto(c, [photoId]) {
 // already sees the result and no extra round trip is spent.
 const SWEEP_SQL = `update food_pickups k set status = 'missed' from food_posts f
   where k.post_id = f.id and k.space = $1 and k.status in ('claimed', 'on_way') and f.pickup_by + interval '${GRACE_MIN} minutes' < now()
-  returning k.id, k.org_id, f.donor_id, f.city_slug`;
-function sweptPublish(c, space, rows) {
-  for (const r of rows) c.publish(['o:' + r.org_id, 'u:' + r.donor_id, `c:${space}:${r.city_slug}`], { t: 'food', id: r.id });
+  returning k.id, k.post_id, k.org_id, k.volunteer_id, f.donor_id, f.city_slug, f.dishes`;
+// Posts whose time is over are closed once: if nothing was picked up, the donor is told plainly that no
+// one could take it, so they are not left waiting.
+const EXPIRE_SQL = `update food_posts f set outcome_sent = true
+  where f.space = $1 and f.status = 'open' and not f.outcome_sent and f.pickup_by + interval '${GRACE_MIN} minutes' < now()
+  returning f.id, f.donor_id, f.dishes, f.city_slug,
+    exists (select 1 from food_pickups k where k.post_id = f.id and k.status in ('picked_up', 'delivered')) as moved`;
+function sweptPublish(c, space, rows, expired = []) {
+  for (const r of rows) {
+    c.publish(['o:' + r.org_id, 'u:' + r.donor_id, `c:${space}:${r.city_slug}`], { t: 'food', id: r.post_id });
+    notifyOrg(c, null, r.org_id, ['admin', 'staff'], 'food_missed', { dishes: r.dishes }, `#/food/${r.post_id}`);
+    if (r.volunteer_id) notifyUsers(c, null, [r.volunteer_id], 'food_missed', { dishes: r.dishes }, `#/food/${r.post_id}`);
+  }
+  for (const f of expired) {
+    if (!f.moved) notifyUsers(c, null, [f.donor_id], 'food_expired', { dishes: f.dishes }, `#/food/${f.id}`);
+    c.publish(['u:' + f.donor_id, `c:${space}:${f.city_slug}`], { t: 'food', id: f.id });
+  }
 }
 
 const PICKUP_SELECT = `select k.*, o.name as org_name, o.slug as org_slug, o.area as org_area, v.name as volunteer_name, v.phone as volunteer_phone,
@@ -1238,16 +1439,34 @@ async function createFood(c) {
   let lat = coord(b.lat, 'lat', 90);
   let lng = coord(b.lng, 'lng', 180);
   if ((lat === null) !== (lng === null)) { lat = null; lng = null; }
-  await c.limit([[bucket(user, 'food'), 86400, isDemo(user) ? 10 : 10]]);
+  // The same food sent again within a minute (a double tap, or "try again" after a dropped connection)
+  // is the post already made: shelters are not sent two alerts for one tray of food.
+  const same = `select * from food_posts where donor_id = $1 and dishes = $2 and qty = $3 and unit = $4 and status = 'open'
+    and created_at > now() - make_interval(secs => ${SAME_WRITE_SECONDS}) order by created_at desc limit 1`;
+  const sameArgs = [user.id, dishes, qty, unit];
+  const earlier = await c.db().one(same, sameArgs);
+  if (earlier) return json({ food: foodJson(earlier, [], { full: true, viewer: user }), duplicate: true });
+  const limits = [[bucket(user, 'food'), 86400, 10]];
+  if (!isDemo(user)) limits.push(['food:ip:' + await c.ipKey(), 86400, 40]);
+  await c.limit(limits);
   const id = randomId('f');
   const slug = citySlug(city);
-  const [rows] = await c.db().tx([
+  const [, rows] = await c.db().tx([
+    [LOCK_SQL, ['food:' + user.id]],
     [`insert into food_posts (id, space, donor_id, donor_name, dishes, diet, qty, unit, remaining, cooked_at, pickup_by, address, area, city, city_slug, contact_phone, notes, lat, lng)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$7,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) returning *`,
+      select $1,$2,$3,$4,$5,$6,$7,$8,$7,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18
+      where not exists (select 1 from food_posts d where d.donor_id = $3 and d.dishes = $5 and d.qty = $7 and d.unit = $8 and d.status = 'open'
+        and d.created_at > now() - make_interval(secs => ${SAME_WRITE_SECONDS}))
+      returning *`,
     [id, user.space, user.id, donorName, dishes, diet, qty, unit, cookedAt.toISOString(), pickupBy.toISOString(), address, area, city, slug, contactPhone, notes, lat, lng]],
     ['update users set donor_name = $2, phone = case when phone = \'\' then $3 else phone end, city = case when city = \'\' then $4 else city end, city_slug = case when city_slug = \'\' then $5 else city_slug end where id = $1',
       [user.id, donorName === user.name ? user.donor_name : donorName, contactPhone, city, slug]],
   ]);
+  if (!rows.length) {
+    const first = await c.db().one(same, sameArgs);
+    if (first) return json({ food: foodJson(first, [], { full: true, viewer: user }), duplicate: true });
+    throw new ApiError(503, 'busy', 'We could not save this just now. Please try again.');
+  }
   c.after((async () => {
     const recips = await c.db().query(
       `insert into inbox (user_id, kind, params, link)
@@ -1256,6 +1475,7 @@ async function createFood(c) {
        limit 300 returning user_id`,
       [{ donor: donorName, qty, unit, area, dishes }, `#/food/${id}`, user.space, slug, user.id]);
     c.publish(recips.map((r) => 'u:' + r.user_id), { t: 'inbox' });
+    await pushTo(c, recips.map((r) => r.user_id), 'food_new');
   })());
   c.publish([`c:${user.space}:${slug}`], { t: 'food', id });
   return json({ food: foodJson(rows[0], [], { full: true, viewer: user }) }, 201);
@@ -1271,12 +1491,13 @@ async function foodAccess(c, postId) {
 
 async function getFood(c, [postId]) {
   const { post, user } = await foodAccess(c, postId);
-  const [swept, pickups, myOrgs] = await c.db().tx([
+  const [swept, expired, pickups, myOrgs] = await c.db().tx([
     [SWEEP_SQL, [user.space]],
+    [EXPIRE_SQL, [user.space]],
     [`${PICKUP_SELECT} where k.post_id = $1 order by k.created_at`, [postId]],
     ['select org_id, role from members where user_id = $1', [user.id]],
   ]);
-  sweptPublish(c, user.space, swept);
+  sweptPublish(c, user.space, swept, expired);
   const roleIn = new Map(myOrgs.map((m) => [m.org_id, m.role]));
   const claimer = pickups.some((p) => roleIn.has(p.org_id) && p.status !== 'cancelled');
   const isVolunteer = pickups.some((p) => p.volunteer_id === user.id);
@@ -1293,12 +1514,13 @@ async function getFood(c, [postId]) {
 async function myFood(c) {
   const user = await c.auth();
   const cur = cursorParts(c.url.searchParams.get('cursor'));
-  const [swept, rows] = await c.db().tx([
+  const [swept, expired, rows] = await c.db().tx([
     [SWEEP_SQL, [user.space]],
+    [EXPIRE_SQL, [user.space]],
     [`select * from food_posts where donor_id = $1 and ($2::timestamptz is null or (created_at, id) < ($2::timestamptz, $3))
       order by created_at desc, id desc limit ${PAGE + 1}`, [user.id, cur ? cur.at : null, cur ? cur.id : '']],
   ]);
-  sweptPublish(c, user.space, swept);
+  sweptPublish(c, user.space, swept, expired);
   const list = rows.slice(0, PAGE);
   const map = await pickupsFor(c, list.map((r) => r.id));
   return json({ posts: list.map((r) => foodJson(r, map.get(r.id) || [], { full: true, viewer: user })), cursor: nextCursor(rows) });
@@ -1307,7 +1529,7 @@ async function myFood(c) {
 async function cancelFood(c, [postId]) {
   const { post, user } = await foodAccess(c, postId);
   if (post.donor_id !== user.id) throw forbidden('Only the person who posted this food can cancel it.');
-  if (post.status !== 'open') throw conflict('not_open', 'This post is already cancelled.');
+  if (post.status !== 'open') return json({ ok: true, already: true });
   const [moving] = await c.db().tx([
     [`select count(*)::int as n from food_pickups where post_id = $1 and status in ('picked_up', 'delivered')`, [postId]],
   ]);
@@ -1326,14 +1548,15 @@ async function cancelFood(c, [postId]) {
 
 async function orgFood(c, [orgId]) {
   const { org } = await orgAccess(c, orgId);
-  const [swept, nearby, active, recent] = await c.db().tx([
+  const [swept, expired, nearby, active, recent] = await c.db().tx([
     [SWEEP_SQL, [org.space]],
+    [EXPIRE_SQL, [org.space]],
     [`select f.* from food_posts f where f.space = $1 and f.city_slug = $2 and f.status = 'open' and f.remaining > 0 and f.pickup_by > now()
       order by f.pickup_by asc limit 50`, [org.space, org.city_slug]],
     [`select f.*, k.id as k_id from food_pickups k join food_posts f on f.id = k.post_id where k.org_id = $1 and k.status in ('claimed', 'on_way', 'picked_up') order by f.pickup_by asc limit 50`, [orgId]],
     [`select f.*, k.id as k_id from food_pickups k join food_posts f on f.id = k.post_id where k.org_id = $1 and k.status in ('delivered', 'missed', 'cancelled') order by k.created_at desc limit 20`, [orgId]],
   ]);
-  sweptPublish(c, org.space, swept);
+  sweptPublish(c, org.space, swept, expired);
   const ids = [...new Set([...nearby, ...active, ...recent].map((r) => r.id))];
   const map = await pickupsFor(c, ids);
   const user = await c.user();
@@ -1362,6 +1585,9 @@ async function claimFood(c, [postId]) {
   if (!org.accepts_cooked) throw forbidden('Turn on "We accept cooked food" in your profile to claim food.');
   if (org.city_slug !== post.city_slug) throw forbidden('This food is in another city.');
   const qty = int(b.qty, 'qty', 1, 5000);
+  const ours = () => c.db().one(`select id from food_pickups where post_id = $1 and org_id = $2 and status in ('claimed', 'on_way', 'picked_up', 'delivered')`, [postId, orgId]);
+  const mine = await ours();
+  if (mine) return json({ pickupId: mine.id, already: true });
   const cap = post.unit === 'kg' ? num(org.cap_kg) : num(org.cap_plates);
   if (qty > cap) {
     throw conflict('over_capacity', cap
@@ -1377,10 +1603,16 @@ async function claimFood(c, [postId]) {
        insert into food_pickups (id, space, post_id, org_id, claimed_by, qty) select $4, $3, f.id, $5, $6, $2 from f returning id`,
       [postId, qty, user.space, id, orgId, user.id]);
   } catch (err) {
-    if (err instanceof DbError && err.code === '23505') throw conflict('already_claimed', 'Your organisation has already claimed this food.');
+    if (err instanceof DbError && err.code === '23505') {
+      const first = await ours();
+      if (first) return json({ pickupId: first.id, already: true });
+      throw conflict('already_claimed', 'Your organisation has already claimed this food.');
+    }
     throw err;
   }
   if (!rows.length) {
+    const first = await ours(); // the same NGO's other tap got there first
+    if (first) return json({ pickupId: first.id, already: true });
     const now = await c.db().one('select status, remaining, pickup_by from food_posts where id = $1', [postId]);
     if (now.status !== 'open') throw conflict('not_open', 'The donor cancelled this post.');
     if (ms(now.pickup_by) <= Date.now()) throw conflict('expired', 'The pickup time for this food has passed.');
@@ -1434,6 +1666,7 @@ async function acceptPickup(c, [pickupId]) {
 
 async function releasePickup(c, [pickupId]) {
   const { k, user } = await pickupAccess(c, pickupId);
+  if (k.my_role && k.status === 'claimed' && !k.volunteer_id) return json({ ok: true, already: true }); // a second tap
   if (k.volunteer_id !== user.id) throw forbidden('Only the volunteer on this pickup can drop it.');
   const rows = await c.db().query(`update food_pickups set status = 'claimed', volunteer_id = null, accepted_at = null where id = $1 and volunteer_id = $2 and status = 'on_way' returning id`, [pickupId, user.id]);
   if (!rows.length) throw conflict('not_on_way', 'You have already picked up this food. Finish the delivery instead.');
@@ -1450,7 +1683,11 @@ async function cancelPickup(c, [pickupId]) {
     `with x as (update food_pickups set status = 'cancelled' where id = $1 and status in ('claimed', 'on_way') returning post_id, qty, volunteer_id),
       f as (update food_posts p set remaining = least(p.qty, p.remaining + x.qty) from x where p.id = x.post_id and p.status = 'open' returning p.id)
      select post_id, volunteer_id from x`, [pickupId]);
-  if (!rows.length) throw conflict('not_cancellable', 'This food has already been picked up, so the claim cannot be cancelled.');
+  if (!rows.length) {
+    const now = await c.db().one('select status from food_pickups where id = $1', [pickupId]);
+    if (now.status === 'cancelled') return json({ ok: true, already: true });
+    throw conflict('not_cancellable', 'This food has already been picked up, so the claim cannot be cancelled.');
+  }
   notifyUsers(c, user.id, [k.donor_id, rows[0].volunteer_id], 'food_claim_cancelled', { org: k.org_name, dishes: k.dishes }, `#/food/${k.post_id}`);
   c.publish(foodTags(k), { t: 'food', id: k.post_id });
   return json({ ok: true });
@@ -1499,15 +1736,16 @@ async function delivered(c, [pickupId]) {
 
 async function myTasks(c) {
   const user = await c.auth();
-  const [swept, open, mine, done] = await c.db().tx([
+  const [swept, expired, open, mine, done] = await c.db().tx([
     [SWEEP_SQL, [user.space]],
+    [EXPIRE_SQL, [user.space]],
     [`select f.*, k.id as k_id from food_pickups k join food_posts f on f.id = k.post_id join members m on m.org_id = k.org_id and m.user_id = $1
       where k.status = 'claimed' and k.volunteer_id is null and f.status = 'open' and f.pickup_by + interval '${GRACE_MIN} minutes' > now()
       order by f.pickup_by asc limit 30`, [user.id]],
     [`select f.*, k.id as k_id from food_pickups k join food_posts f on f.id = k.post_id where k.volunteer_id = $1 and k.status in ('on_way', 'picked_up') order by f.pickup_by asc limit 10`, [user.id]],
     [`select f.*, k.id as k_id from food_pickups k join food_posts f on f.id = k.post_id where k.volunteer_id = $1 and k.status in ('delivered', 'missed', 'cancelled') order by k.created_at desc limit 10`, [user.id]],
   ]);
-  sweptPublish(c, user.space, swept);
+  sweptPublish(c, user.space, swept, expired);
   const ids = [...new Set([...open, ...mine, ...done].map((r) => r.id))];
   const map = await pickupsFor(c, ids);
   const shape = (r, full) => {
@@ -1521,7 +1759,8 @@ async function myTasks(c) {
 
 // ---------- impact ----------
 
-async function ngoImpact(c, orgId, { publicOnly }) {
+// scope: 'all' for the NGO's admin and staff, 'member' for its volunteers, 'public' for everyone else.
+async function ngoImpact(c, orgId, { scope }) {
   const [totals, timeline, gallery] = await c.db().tx([
     [`select
       coalesce((select sum(k.qty) from food_pickups k join food_posts f on f.id = k.post_id where k.org_id = $1 and k.status = 'delivered' and f.unit = 'plates'), 0)::int as plates,
@@ -1538,7 +1777,8 @@ async function ngoImpact(c, orgId, { publicOnly }) {
       (select 'food', k.delivered_at, f.dishes, k.qty, f.unit, k.people_served from food_pickups k join food_posts f on f.id = k.post_id
        where k.org_id = $1 and k.status = 'delivered' order by k.delivered_at desc limit 30)
       order by at desc limit 40`, [orgId]],
-    [`select * from photos where org_id = $1 and ($2 = false or is_public) order by created_at desc limit 24`, [orgId, publicOnly]],
+    [`select * from photos where org_id = $1 and (is_public or $2 = 'all' or ($2 = 'member' and ref_type in ('pickup', 'delivery')))
+      order by created_at desc limit 24`, [orgId, scope]],
   ]);
   return {
     totals: totals[0],
@@ -1568,7 +1808,8 @@ async function teamImpact(c, orgId) {
 
 async function orgImpact(c, [orgId]) {
   const { org } = await orgAccess(c, orgId);
-  const data = org.kind === 'ngo' ? await ngoImpact(c, orgId, { publicOnly: false }) : await teamImpact(c, orgId);
+  const scope = org.my_role === 'admin' || org.my_role === 'staff' ? 'all' : 'member';
+  const data = org.kind === 'ngo' ? await ngoImpact(c, orgId, { scope }) : await teamImpact(c, orgId);
   return json({ org: orgFull(org), ...data });
 }
 
@@ -1609,7 +1850,10 @@ async function myImpact(c) {
 function csvResponse(name, header, rows) {
   const body = '\ufeff' + [header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
   return new Response(body, {
-    headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+    headers: {
+      'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Resource-Policy': 'same-origin', 'Strict-Transport-Security': 'max-age=31536000', 'Content-Security-Policy': "default-src 'none'",
+    },
   });
 }
 const day = (v) => (v ? iso(v).slice(0, 10) : '');
@@ -1658,6 +1902,12 @@ async function publicOrgRow(c, slug) {
   if (!/^[a-z0-9-]{3,70}$/.test(slug)) throw notFound('organisation');
   const org = await c.db().one(`select * from orgs where slug = $1 and kind = 'ngo'`, [slug]);
   if (!org) throw notFound('organisation');
+  // A demo NGO's page is seen only inside that visitor's own demo, so the demo cannot be used to put a
+  // made-up NGO page on this address and send it to people.
+  if (org.space !== 'main') {
+    const viewer = await c.user();
+    if (!viewer || viewer.space !== org.space) throw notFound('organisation');
+  }
   if (org.status === 'suspended' || org.status === 'rejected') {
     const user = await c.user();
     const m = user ? await c.db().one('select 1 from members where org_id = $1 and user_id = $2', [org.id, user.id]) : null;
@@ -1669,7 +1919,7 @@ async function publicOrgRow(c, slug) {
 async function publicOrg(c, [slug]) {
   const org = await publicOrgRow(c, slug);
   const needs = await c.db().query(`${NEED_SELECT} where n.org_id = $1 and n.status = 'open' order by n.created_at desc limit 50`, [org.id]);
-  const impact = await ngoImpact(c, org.id, { publicOnly: true });
+  const impact = await ngoImpact(c, org.id, { scope: 'public' });
   return json({ org: orgPublic(org), address: org.address, needs: needs.map(needJson), ...impact, url: `${c.env.APP_ORIGIN}/n/${org.slug}` });
 }
 
@@ -1683,9 +1933,27 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 }
 
+function busyPage() {
+  const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+    + '<title>Pahunch</title><link rel="stylesheet" href="/css/app.css"></head><body><main class="wrap"><h1>Please try again in a minute</h1>'
+    + '<p>We could not load this page just now.</p><p><a class="btn" href="">Try again</a></p></main></body></html>';
+  return new Response(html, {
+    status: 503,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '30', 'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Strict-Transport-Security': 'max-age=31536000',
+      'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+    },
+  });
+}
+
 async function ngoPage(c, [slug]) {
   let org = null;
-  try { org = await publicOrgRow(c, slug); } catch { org = null; }
+  try {
+    org = await publicOrgRow(c, slug);
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 404)) return busyPage(); // the database is down, not the page
+  }
   if (!org) {
     const nf = await c.env.ASSETS.fetch(new Request(new URL('/404', c.url)));
     return new Response(nf.body, { status: 404, headers: nf.headers });
@@ -1694,10 +1962,14 @@ async function ngoPage(c, [slug]) {
   let html = await res.text();
   const title = `${org.name}${org.space !== 'main' ? ' (demo)' : ''}`;
   const desc = `${org.name}, ${org.area ? org.area + ', ' : ''}${org.city}. See what they need and give exactly that.`;
-  html = html.replace(/__TITLE__/g, escapeHtml(title)).replace(/__DESC__/g, escapeHtml(desc)).replace(/__URL__/g, escapeHtml(`${c.env.APP_ORIGIN}/n/${org.slug}`)).replace(/__SLUG__/g, escapeHtml(org.slug));
+  // Replacement functions, not strings: a name with "$&" or "$'" in it must be put in as written.
+  const fill = { __TITLE__: escapeHtml(title), __DESC__: escapeHtml(desc), __URL__: escapeHtml(`${c.env.APP_ORIGIN}/n/${org.slug}`), __SLUG__: escapeHtml(org.slug) };
+  html = html.replace(/__(TITLE|DESC|URL|SLUG)__/g, (m) => fill[m]);
   const headers = new Headers(res.headers);
   headers.set('Content-Type', 'text/html; charset=utf-8');
   headers.set('Cache-Control', 'no-cache');
+  headers.delete('ETag'); // the page is filled in per NGO, so the template's tag does not describe it
+  if (org.space !== 'main' || org.status !== 'verified') headers.set('X-Robots-Tag', 'noindex');
   return new Response(html, { status: 200, headers });
 }
 
@@ -1739,7 +2011,23 @@ async function adminAction(c, [orgId, action]) {
   const row = await c.db().one(
     `update orgs set status = $3, review_note = $4, reviewed_at = now() where id = $1 and space = $2 and kind = 'ngo' and status in (select jsonb_array_elements_text($5::jsonb)) returning *`,
     [orgId, user.space, next, note, from]);
-  if (!row) throw conflict('wrong_state', 'This organisation has changed. Refresh the list and try again.');
+  if (!row) {
+    const now = await c.db().one(`select * from orgs where id = $1 and space = $2 and kind = 'ngo'`, [orgId, user.space]);
+    if (!now) throw notFound('organisation');
+    if (now.status === next) return json({ org: orgFull(now), already: true }); // a second tap
+    throw conflict('wrong_state', 'This organisation has changed. Refresh the list and try again.');
+  }
+  if (next === 'suspended' || next === 'rejected') {
+    // Donors who promised items but have not sent them yet are asked to hold them.
+    c.after((async () => {
+      const told = await c.db().query(
+        `insert into inbox (user_id, kind, params, link)
+         select distinct on (p.donor_id, p.need_id) p.donor_id, 'pledge_org_paused', jsonb_build_object('org', $2::text, 'item', n.title), '#/pledge/' || p.id
+         from pledges p join needs n on n.id = p.need_id where p.org_id = $1 and p.status = 'pledged' and p.donor_id is not null
+         returning user_id`, [orgId, row.name]);
+      c.publish([...new Set(told.map((r) => 'u:' + r.user_id))], { t: 'inbox' });
+    })());
+  }
   if (next === 'suspended') {
     // Open food claims of a suspended NGO are released so the food can still reach someone.
     const rel = await c.db().query(
@@ -1765,6 +2053,51 @@ async function inbox(c) {
   });
 }
 
+// ---------- push ----------
+
+async function pushKey(c) {
+  return json({ key: await vapidPublicKey(c.env) });
+}
+
+async function pushSubscribe(c) {
+  const user = await c.auth();
+  const s = await c.session();
+  const b = await c.body();
+  const endpoint = b.endpoint;
+  const keys = b.keys && typeof b.keys === 'object' ? b.keys : {};
+  if (!pushEndpointOk(endpoint)) throw badInput('endpoint', 'url');
+  if (!pushKeysOk(keys.p256dh, keys.auth)) throw badInput('keys', 'type');
+  if (!c.env.VAPID_PRIVATE_JWK) throw new ApiError(503, 'push_off', 'Notifications are not switched on yet.');
+  await c.limit([[bucket(user, 'push'), 86400, 30]]);
+  // One row per browser: a browser that signs in as someone else moves its row to that person.
+  await c.db().tx([
+    [`insert into push_subs (id, user_id, session_hash, endpoint, p256dh, auth) values ($1, $2, $3, $4, $5, $6)
+      on conflict (endpoint) do update set user_id = excluded.user_id, session_hash = excluded.session_hash, p256dh = excluded.p256dh, auth = excluded.auth, created_at = now()`,
+    [randomId('w'), user.id, s.hash, endpoint, keys.p256dh, keys.auth]],
+    ['delete from push_subs where user_id = $1 and id not in (select id from push_subs where user_id = $1 order by created_at desc limit 10)', [user.id]],
+  ]);
+  return json({ ok: true });
+}
+
+async function pushUnsubscribe(c) {
+  const user = await c.auth();
+  const b = await c.body();
+  if (typeof b.endpoint !== 'string' || b.endpoint.length > 1000) throw badInput('endpoint', 'url');
+  await c.db().query('delete from push_subs where endpoint = $1 and user_id = $2', [b.endpoint, user.id]);
+  return json({ ok: true });
+}
+
+// The service worker asks this after a push wakes it, and shows the newest unread message.
+async function pushLatest(c) {
+  const user = await c.auth();
+  const [rows, unread] = await c.db().tx([
+    ['select id, kind, params, link, created_at from inbox where user_id = $1 and read_at is null order by id desc limit 1', [user.id]],
+    ['select count(*)::int as n from inbox where user_id = $1 and read_at is null', [user.id]],
+  ]);
+  const r = rows[0];
+  return json({ item: r ? { id: num(r.id), kind: r.kind, params: r.params || {}, link: r.link, createdAt: iso(r.created_at) } : null, unread: num(unread[0] && unread[0].n), lang: user.lang });
+}
+
 async function inboxRead(c) {
   const user = await c.auth();
   await c.db().query('update inbox set read_at = now() where user_id = $1 and read_at is null', [user.id]);
@@ -1777,8 +2110,10 @@ async function inboxRead(c) {
 async function aiNeed(c) {
   const user = await c.auth();
   const b = await c.body();
-  const sentence = text(b.text, 'text', { min: 3, max: 300 });
-  const limits = [[bucket(user, 'ai'), 86400, isDemo(user) ? 5 : 20]];
+  // The sentence goes to the model between <<< and >>>; those marks are taken out of it first so the
+  // text cannot pretend to end early and add its own instructions.
+  const sentence = text(String(b.text ?? '').replace(/<{3,}|>{3,}/g, ' '), 'text', { min: 3, max: 300 });
+  const limits = [[bucket(user, 'ai'), 86400, isDemo(user) ? 5 : 20], ['ai:all', 86400, 1200]];
   if (!isDemo(user)) limits.push(['ai:ip:' + await c.ipKey(), 86400, 40]);
   await c.limit(limits);
   const out = await parseNeed(c.env, sentence);
@@ -1796,7 +2131,7 @@ async function demoStart(c) {
   const b = await c.body();
   const role = oneOf(b.role, 'role', DEMO_ROLES, 'ngo');
   const lang = oneOf(b.lang, 'lang', LANGS, 'en');
-  await c.limit([['demo:ip:' + await c.ipKey(), 86400, 20]]);
+  await c.limit([['demo:ip:' + await c.ipKey(), 86400, 60], ['demo:all', 86400, 3000]]);
   c.after(wipeOldDemos(c));
   const n = cookieNames(c.env);
   const current = await c.user();
@@ -1870,6 +2205,7 @@ async function live(c) {
   if (city) tags.push(`c:${space}:${city}`);
   const org = c.url.searchParams.get('org') || '';
   if (RE.org.test(org)) tags.push('p:' + org);
+  if (!user) tags.push('i:' + await c.ipKey()); // signed-out connections are capped per address in the Hub
   const h = new Headers();
   for (const k of WS_PASS) {
     const v = c.request.headers.get(k);
@@ -1890,6 +2226,8 @@ const ROUTES = [
   ['POST', '/api/auth/reset', resetPassword],
   ['POST', '/api/auth/password', changePassword],
   ['POST', '/api/auth/recovery', newRecovery],
+  ['POST', '/api/auth/signout-others', signoutOthers],
+  ['POST', '/api/me/delete', deleteMe],
   ['GET', '/api/me', me],
   ['PATCH', '/api/me', updateMe],
   ['GET', '/api/me/pledges', myPledges],
@@ -1946,6 +2284,10 @@ const ROUTES = [
   ['GET', '/api/admin/orgs', adminOrgs],
   ['POST', `/api/admin/orgs/${S}/(verify|reject|suspend|reinstate)`, adminAction],
   ['GET', '/api/inbox', inbox],
+  ['GET', '/api/push/key', pushKey],
+  ['POST', '/api/push/subscribe', pushSubscribe],
+  ['POST', '/api/push/unsubscribe', pushUnsubscribe],
+  ['GET', '/api/push/latest', pushLatest],
   ['POST', '/api/inbox/read', inboxRead],
   ['POST', '/api/ai/need', aiNeed],
   ['POST', '/api/demo/start', demoStart],
@@ -1959,8 +2301,8 @@ function errorResponse(err) {
   if (err instanceof DbError) {
     if (err.code === '23505') return json({ error: { code: 'duplicate', message: 'This was already saved.' } }, 409);
     if (err.code === '23514') return json({ error: { code: 'conflict', message: 'Those numbers do not add up. Refresh and try again.' } }, 409);
-    console.error('db error', err.message);
-    return json({ error: { code: 'busy', message: 'We could not reach the server. Please try again.', wait: 5 } }, 503);
+    console.error('db error', err.status, err.code, isTransient(err) ? 'transient' : 'fatal', err.message.slice(0, 300));
+    return json({ error: { code: 'busy', message: 'We could not reach the server. Please try again.', wait: 5 } }, 503, { 'Retry-After': '5' });
   }
   console.error('unexpected', err && (err.stack || err.message));
   return json({ error: { code: 'server', message: 'Something went wrong on our side. Please try again.' } }, 500);
@@ -1976,6 +2318,7 @@ export default {
       if (path === '/app' && request.method === 'GET') return env.ASSETS.fetch(new Request(new URL('/app', c.url), request));
       if (!path.startsWith('/api/')) return env.ASSETS.fetch(request);
       await flood(c);
+      housekeeping(c);
       const method = request.method === 'HEAD' ? 'GET' : request.method;
       if (method !== 'GET') {
         // Mutations only from our own pages: the custom header forces a CORS preflight that we never allow.

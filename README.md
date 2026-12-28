@@ -28,7 +28,10 @@ Hindi, English and Gujarati throughout. Works on cheap Android phones and slow n
 - No money goes through Pahunch. Gifts of goods do not get 80G tax receipts, and the app says so.
 - Child protection: every proof photo upload asks the person to confirm no child's face is shown unless a guardian agreed. Photos are private to the donor and the NGO unless the NGO makes them public. Phones re-encode photos before upload and the server strips JPEG location data.
 - Contact phone numbers and full pickup addresses are shown only to the NGO that claimed the food and its volunteer.
-- No email or SMS provider: an in-app inbox with live updates, and WhatsApp share links for every slip, pickup and public page.
+- No email or SMS provider: an in-app inbox with live updates, phone notifications (web push, free), and WhatsApp share links for every slip, pickup and public page. A push carries no message; the phone fetches it through the signed-in API, so nothing private passes through the browser maker's push service.
+- An NGO's shopping link is shown to donors only after a reviewer has verified the NGO. A demo NGO's page is seen only inside that visitor's demo.
+- A pledge, food post, need, organisation or photo sent twice (a double tap, or a retry on a slow network) is saved once.
+- Anyone can delete their account. Their open pledges are cancelled so the items count as needed again; gifts already received stay in the NGO's records without their name.
 
 ## Demo
 
@@ -39,15 +42,16 @@ Hindi, English and Gujarati throughout. Works on cheap Android phones and slow n
 - **Cloudflare Workers** (free plan): static pages in `public/`, the API in `src/worker.js`.
 - **Neon Postgres** over its HTTPS SQL endpoint with plain `fetch` (`src/db.js`). The Worker connects as `pahunch_app`, a least-privilege role (`migrations/002_app_role_grants.sql`).
 - **Durable Objects** (SQLite-backed, free plan): `Hub` holds every live connection with the hibernation API and sends "this changed" nudges; `Vault` keeps photo bytes per organisation; `Hasher` runs scrypt for passwords.
+- **Web push** with VAPID (`src/push.js`): pushes go only to the browser makers' push services, never to an address a user supplies. Photos lose EXIF, XMP, text and location data on the server for JPEG, PNG and WebP (`src/image.js`).
 - **Gemini** (optional) fills the post-a-need form from one sentence in any language. User text is passed as data; calls are limited per person and per address; without a key the form works as normal and says so.
 - Auth: email and password with scrypt, HttpOnly SameSite cookies, a custom header on every write to stop cross-site requests, and a recovery code shown once at sign-up for password reset.
 - Every row lives in a space (`main`, or one demo space per visitor), so demo data can never mix with real data.
 
 ## Run it yourself, free
 
-1. Create a Neon project, run `migrations/001_init.sql` as the owner, create a login role `pahunch_app` with a password, then run `migrations/002_app_role_grants.sql`.
+1. Create a Neon project, run `migrations/001_init.sql` as the owner, create a login role `pahunch_app` with a password, then run the other files in `migrations/` in order.
 2. In `wrangler.jsonc` set `APP_ORIGIN` to your address.
-3. `npx wrangler@4.20.0 deploy`, then set secrets: `DATABASE_URL` (the `pahunch_app` connection string), `IP_SALT` (any long random text), and optionally `GEMINI_API_KEY`.
+3. `npx wrangler@4.20.0 deploy`, then set secrets: `DATABASE_URL` (the `pahunch_app` connection string), `IP_SALT` (any long random text), and optionally `GEMINI_API_KEY` and `VAPID_PRIVATE_JWK` (a P-256 private key as JWK, for phone notifications).
 4. Make a platform reviewer: sign up in the app, then run `update users set is_admin = true where email = 'you@example.com';` as the database owner.
 
 ## Business model (not built)

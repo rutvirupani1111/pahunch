@@ -147,9 +147,10 @@ export function seedDemo(space, lang = 'en') {
   // Food rescue
   const F = { f1: id('f'), f2: id('f'), f3: id('f'), f4: id('f'), f5: id('f') };
   const food = (key, donor, donorName, diet, qty, unit, remaining, cookedAgo, pickupIn, address, area, lat, lng, created) => {
-    q(`insert into food_posts (id, space, donor_id, donor_name, dishes, diet, qty, unit, remaining, cooked_at, pickup_by, address, area, city, city_slug, contact_phone, notes, lat, lng, created_at)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'Mumbai','mumbai',$14,$15,$16,$17,$18)`,
-    [F[key], space, donor, donorName, T[key], diet, qty, unit, remaining, at(cookedAgo), at(pickupIn), address, area, '9820000004', key === 'f1' ? 'Ask for Prakash at the service gate.' : '', lat, lng, at(created)]);
+    // Posts whose time ended days ago start closed, so a new visitor is not sent old "no one could take it" notes.
+    q(`insert into food_posts (id, space, donor_id, donor_name, dishes, diet, qty, unit, remaining, cooked_at, pickup_by, address, area, city, city_slug, contact_phone, notes, lat, lng, created_at, outcome_sent)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'Mumbai','mumbai',$14,$15,$16,$17,$18,$19)`,
+    [F[key], space, donor, donorName, T[key], diet, qty, unit, remaining, at(cookedAgo), at(pickupIn), address, area, '9820000004', key === 'f1' ? 'Ask for Prakash at the service gate.' : '', lat, lng, at(created), pickupIn < 0]);
   };
   food('f1', U.caterer, 'Shree Ganesh Caterers', 'veg', 80, 'plates', 0, -40, 80, 'Hall 2, Sai Palace Banquets, Link Road, Andheri West', 'Andheri West', 19.141, 72.831, -30);
   food('f2', U.caterer, 'Shree Ganesh Caterers', 'veg', 50, 'plates', 50, -15, 105, 'Sea Breeze Lawns, Juhu Tara Road, Juhu', 'Juhu', 19.1075, 72.8263, -8);

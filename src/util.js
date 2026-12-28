@@ -1,6 +1,6 @@
 // Small helpers shared by the Worker and the Durable Objects. No dependencies.
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 export const LANGS = ['en', 'hi', 'gu'];
 
 const enc = new TextEncoder();

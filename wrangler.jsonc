@@ -24,11 +24,11 @@
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Hub", "Vault", "Hasher"] }
   ],
-  // Per-location flood guard for every /api/ request (Cloudflare's rate limiting binding, free plan).
+  // Per-location flood guard for every /api/ request, per address (Cloudflare's rate limiting binding, free plan).
   // Sign-in, sign-up, pledge, food, photo, demo and AI limits that must hold everywhere are kept in Neon.
   "unsafe": {
     "bindings": [
-      { "name": "FLOOD", "type": "ratelimit", "namespace_id": "7352", "simple": { "limit": 600, "period": 60 } }
+      { "name": "FLOOD", "type": "ratelimit", "namespace_id": "7352", "simple": { "limit": 300, "period": 60 } }
     ]
   },
   "vars": {
