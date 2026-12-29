@@ -373,7 +373,10 @@
     S.orgs = d.orgs || [];
     S.unread = d.unread || 0;
     if (S.me && S.me.lang && S.me.lang !== PA.getLang()) PA.setLang(S.me.lang);
-    // Kept on the phone so the app still opens saved pages (a pledge slip) with no signal.
+    saveMe();
+  }
+  // Kept on the phone so the app opens saved pages (a pledge slip) with no signal, and draws the next start at once.
+  function saveMe() {
     try {
       if (S.me) localStorage.setItem('pa_me', JSON.stringify({ user: S.me, orgs: S.orgs }));
       else localStorage.removeItem('pa_me');
@@ -390,7 +393,12 @@
   }
 
   function langChanged(code) {
-    if (S.me) api('PATCH', '/api/me', { lang: code }).catch(() => {});
+    if (S.me) {
+      api('PATCH', '/api/me', { lang: code }).catch(() => {});
+      // The next start draws from the saved copy, so it must open in the language just picked.
+      S.me.lang = code;
+      saveMe();
+    }
     renderShell();
     route();
   }
@@ -555,7 +563,7 @@
       field(t('password'), input('password', '', { type: 'password', autocomplete: 'current-password', required: true })),
       formError(),
       h('button', { class: 'btn primary block', type: 'submit' }, t('sign_in')),
-      h('div', { class: 'row between wrap small' }, h('a', { href: '#/reset' }, t('forgot_password')), h('a', { href: '#/signup' + (query().get('next') ? '?next=' + encodeURIComponent(query().get('next')) : '') }, t('create_account'))));
+      h('div', { class: 'row between wrap small authlinks' }, h('a', { href: '#/reset' }, t('forgot_password')), h('a', { href: '#/signup' + (query().get('next') ? '?next=' + encodeURIComponent(query().get('next')) : '') }, t('create_account'))));
     onSubmit(form, async (v) => {
       if (S.me && S.me.isDemo) await api('POST', '/api/demo/leave', {});
       await api('POST', '/api/auth/signin', { email: v.email, password: v.password });
@@ -752,24 +760,34 @@
   // ---------- needs ----------
   async function viewNeeds() {
     const q = query();
-    const state = { city: q.get('city') || (S.me && S.me.city) || '', category: q.get('category') || '', q: q.get('q') || '', all: q.get('all') === '1' };
+    const state = { city: citySlug(q.get('city') || (S.me && S.me.city) || ''), category: q.get('category') || '', q: q.get('q') || '', all: q.get('all') === '1' };
+    const paramsOf = (cur) => {
+      const params = new URLSearchParams();
+      if (state.city) params.set('city', state.city);
+      if (state.category) params.set('category', state.category);
+      if (state.q) params.set('q', state.q);
+      if (state.all) params.set('all', '1');
+      if (cur) params.set('cursor', cur);
+      return params.toString();
+    };
+    // The list and the city names load together, one wait instead of two on a slow line. The list is
+    // fetched again only when the city in the link is not one Pahunch knows.
+    const earlyKey = paramsOf(null);
+    let early = api('GET', '/api/needs?' + earlyKey);
+    early.catch(() => {});
     const citiesData = await api('GET', '/api/cities').catch(() => ({ cities: [] }));
     const cityOpts = [['', t('all_cities')], ...citiesData.cities.map((c) => [c.slug, c.needs ? `${c.name} (${fmtNum(c.needs)})` : c.name])];
-    state.city = citySlug(state.city);
     if (state.city && !cityOpts.some(([v]) => v === state.city)) state.city = '';
     const list = h('div', { class: 'list', 'aria-live': 'polite' });
     const more = h('div', {});
     let cursor = null;
     const load = async (reset) => {
       if (reset) { list.replaceChildren(skeleton(2)); cursor = null; more.replaceChildren(); }
-      const params = new URLSearchParams();
-      if (state.city) params.set('city', state.city);
-      if (state.category) params.set('category', state.category);
-      if (state.q) params.set('q', state.q);
-      if (state.all) params.set('all', '1');
-      if (cursor) params.set('cursor', cursor);
+      const key = paramsOf(cursor);
+      const pending = reset && early && key === earlyKey ? early : null;
+      early = null;
       try {
-        const d = await api('GET', '/api/needs?' + params);
+        const d = await (pending || api('GET', '/api/needs?' + key));
         if (reset) list.replaceChildren();
         if (reset && !d.needs.length) {
           const filtered = state.city || state.category || state.q;
@@ -857,7 +875,7 @@
           p.note ? h('div', { class: 'small' }, '“' + p.note + '”') : null),
         pledgeChip(p)),
       actions,
-      h('a', { class: 'small', href: `#/pledge/${p.id}` }, t('open_slip')));
+      h('a', { class: 'morelink', href: `#/pledge/${p.id}` }, t('open_slip'), icon('chev', 's')));
   }
   function receiveForm(p, rerun) {
     const form = h('form', { class: 'inline-form', novalidate: true },
@@ -883,7 +901,7 @@
       const open = n.status === 'open' && n.remaining > 0 && n.org.status !== 'suspended';
       const out = h('div', { class: 'stack-l' });
       out.append(h('div', {}, back(staff ? `#/org/${n.orgId}/needs` : '#/needs', staff ? t('our_needs') : t('nav_needs')),
-        h('div', { class: 'row wrap small muted' }, h('a', { href: `/n/${n.org.slug}` }, n.org.name), orgBadge(n.org)),
+        h('div', { class: 'row wrap small muted' }, h('a', { class: 'orglink', href: `/n/${n.org.slug}` }, n.org.name), orgBadge(n.org)),
         h('h1', { style: { marginTop: '6px' } }, n.title),
         h('div', { class: 'chips', style: { marginTop: '10px' } }, h('span', { class: 'chip' }, t('cat_' + n.category)), n.neededBy ? h('span', { class: 'chip' }, icon('clock'), t('by_date', { d: fmtDate(n.neededBy) })) : null,
           n.status !== 'open' ? h('span', { class: 'chip ' + (n.status === 'fulfilled' ? 'ok' : '') }, t('need_' + n.status)) : null)));
@@ -1078,7 +1096,7 @@
       region = liveRegion(['need'], () => api('GET', `/api/orgs/${orgId}/pledges?status=${st.status}&q=${encodeURIComponent(st.q)}`), (d, rerun) => {
         if (!d.pledges.length) return empty('box', st.q ? t('no_match') : t('no_pending_pledges'), st.q ? t('no_match_sub') : '');
         return h('div', { class: 'card divlist' }, d.pledges.map((p) => h('div', { class: 'stack' },
-          h('div', { class: 'small' }, h('a', { href: `#/need/${p.needId}` }, p.need.title)),
+          h('a', { class: 'ptitle', href: `#/need/${p.needId}` }, p.need.title),
           staffPledgeRow(p, rerun))));
       });
       box.replaceChildren(region);
@@ -1157,8 +1175,18 @@
         h('span', {}, icon('clock'), t('cooked_at', { t: fmtTime(f.cookedAt) }))),
       p0 && opts.showPickup ? h('div', { class: 'row wrap small' }, sameAsState(f.state, p0.status) ? null : pickChip(p0.status), p0.volunteer ? h('span', { class: 'muted' }, p0.isMine ? t('vol_you') : t('vol_x', { name: p0.volunteer.name })) : null) : null);
     if (opts.extra) card.append(opts.extra);
-    if (!opts.link) card.append(h('a', { class: 'small', href: `#/food/${f.id}` }, t('open_details')));
+    if (!opts.link) card.append(h('a', { class: 'morelink', href: `#/food/${f.id}` }, t('open_details'), icon('chev', 's')));
     return card;
+  }
+
+  // Where the food is and who to call: on the food page, and on a volunteer's pickup card while they are on the way.
+  function mapHref(f) {
+    return `https://www.google.com/maps/search/?api=1&query=${f.lat !== null && f.lat !== undefined ? `${f.lat},${f.lng}` : encodeURIComponent(f.address + ', ' + f.city)}`;
+  }
+  function goButtons(f) {
+    return h('div', { class: 'btns' },
+      h('a', { class: 'btn sm', href: mapHref(f), target: '_blank', rel: 'noopener' }, icon('map', 's'), t('open_maps')),
+      f.contactPhone ? h('a', { class: 'btn sm', href: 'tel:' + f.contactPhone }, icon('phone', 's'), t('call')) : null);
   }
 
   function claimForm(f, org, rerun) {
@@ -1277,7 +1305,15 @@
     return liveRegion(['food'], () => api('GET', '/api/me/tasks'), (d, rerun) => {
       const out = h('div', { class: 'stack-l' });
       out.append(h('section', { class: 'stack' }, h('h2', {}, t('your_pickups')),
-        d.mine.length ? h('div', { class: 'list' }, d.mine.map((f) => foodCard(f, { extra: taskActions(f, f.pickups[0], rerun), showPickup: true })))
+        d.mine.length ? h('div', { class: 'list' }, d.mine.map((f) => {
+          const p = f.pickups[0];
+          const extra = h('div', { class: 'stack' });
+          if (p && p.status === 'on_way' && f.address) {
+            extra.append(h('div', { class: 'goto' }, icon('pin', 's'), h('div', {}, h('b', {}, f.address), f.notes ? h('div', { class: 'small muted' }, f.notes) : null)), goButtons(f));
+          }
+          extra.append(taskActions(f, p, rerun));
+          return foodCard(f, { extra, showPickup: true });
+        }))
           : h('p', { class: 'muted small' }, t('no_my_pickups'))));
       out.append(h('section', { class: 'stack' }, h('div', { class: 'section-h' }, h('h2', {}, t('pickups_to_take')), h('span', { class: 'chip food' }, t('live'))),
         d.open.length ? h('div', { class: 'list' }, d.open.map((f) => foodCard(f, { extra: taskActions(f, f.pickups[0], rerun) })))
@@ -1332,7 +1368,8 @@
     };
     paint();
     return h('div', { class: 'page stack' },
-      pageHead(t('food_h1'), t('food_sub'), [h('a', { class: 'btn food', href: '#/food/new' }, icon('plus', 's'), t('post_food'))]),
+      // For shelter staff and volunteers the job here is claiming and picking up, so posting food is the quieter button.
+      pageHead(t('food_h1'), t('food_sub'), [h('a', { class: memberNgos.length ? 'btn' : 'btn food', href: '#/food/new' }, icon('plus', 's'), t('post_food'))]),
       tabs.length > 1 ? tabsEl : null, body);
   }
 
@@ -1440,9 +1477,7 @@
         f.contactPhone ? [h('dt', {}, t('phone')), h('dd', {}, h('a', { href: 'tel:' + f.contactPhone }, f.contactPhone))] : null,
         f.notes ? [h('dt', {}, t('note')), h('dd', {}, f.notes)] : null,
         f.state === 'open' || f.remaining ? [h('dt', {}, t('still_open')), h('dd', {}, `${fmtNum(f.remaining)} ${unitWord(f.unit, f.remaining)}`)] : null),
-        f.address ? h('div', { class: 'btns', style: { marginTop: '12px' } },
-          h('a', { class: 'btn sm', href: f.lat !== null && f.lat !== undefined ? `https://www.google.com/maps/search/?api=1&query=${f.lat},${f.lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(f.address + ', ' + f.city)}`, target: '_blank', rel: 'noopener' }, icon('map', 's'), t('open_maps')),
-          f.contactPhone ? h('a', { class: 'btn sm', href: 'tel:' + f.contactPhone }, icon('phone', 's'), t('call')) : null) : null));
+        f.address ? h('div', { style: { marginTop: '12px' } }, goButtons(f)) : null));
       // Claim right here, for a verified NGO in the same city.
       const eligible = ngos(['admin', 'staff']).filter((o) => o.status === 'verified' && o.acceptsCooked && o.citySlug === citySlug(f.city));
       const mineClaimed = f.pickups.some((p) => p.myRole && !['cancelled', 'missed'].includes(p.status));
@@ -1810,6 +1845,7 @@
       const r = await api('PATCH', '/api/me', v);
       const cityChanged = r.user.city !== S.me.city;
       S.me = r.user;
+      saveMe();
       toast(t('saved'));
       if (cityChanged) connectLive();
     });
@@ -1880,7 +1916,17 @@
         if (!d.orgs.length) return empty('shield', t('adm_none'), tab === 'pending' ? t('adm_none_sub') : '');
         return h('div', { class: 'list' }, d.orgs.map((o) => {
           const note = textarea('note', '', { rows: 2, maxlength: 300, placeholder: t('adm_note_ph') });
+          const noteField = field(t('adm_note'), note);
+          const phone = o.creator.phone || o.phone;
+          // Not approving or suspending needs a reason the NGO will read, and suspending moves its food and donors.
           const act = (action, cls) => actBtn(t('adm_' + action), cls, async () => {
+            const err = noteField.querySelector('.err');
+            err.textContent = '';
+            note.removeAttribute('aria-invalid');
+            if (action === 'reject' || action === 'suspend') {
+              if (!note.value.trim()) { err.textContent = t('adm_note_needed'); note.setAttribute('aria-invalid', 'true'); note.focus(); return; }
+              if (!confirm(t('adm_confirm_' + action, { org: o.name }))) return;
+            }
             await api('POST', `/api/admin/orgs/${o.id}/${action}`, { note: note.value });
             toast(t('adm_done_' + action));
             rerun();
@@ -1894,12 +1940,13 @@
               h('dt', {}, t('f_darpanId')), h('dd', {}, o.darpanId || t('not_given')),
               h('dt', {}, t('f_reg12a')), h('dd', {}, o.reg12a || t('not_given')),
               h('dt', {}, t('f_reg80g')), h('dd', {}, o.reg80g || t('not_given')),
-              h('dt', {}, t('adm_contact')), h('dd', {}, [o.creator.name, o.creator.email, o.creator.phone || o.phone].filter(Boolean).join(' · ')),
+              h('dt', {}, t('adm_contact')), h('dd', {}, [o.creator.name, o.creator.email].filter(Boolean).join(' · '), phone ? [h('br'), h('a', { href: 'tel:' + phone }, phone)] : null),
               o.about ? [h('dt', {}, t('f_about')), h('dd', {}, o.about)] : null,
               h('dt', {}, t('adm_joined')), h('dd', {}, fmtWhen(o.createdAt)),
               o.reviewNote ? [h('dt', {}, t('adm_last_note')), h('dd', {}, o.reviewNote)] : null),
             h('p', { class: 'xs muted' }, t('adm_check_hint')),
-            field(t('adm_note'), note),
+            phone ? h('div', { class: 'btns' }, h('a', { class: 'btn sm', href: 'tel:' + phone }, icon('phone', 's'), t('call'))) : null,
+            noteField,
             h('div', { class: 'btns' },
               tab === 'pending' ? [act('verify', 'primary'), act('reject', 'danger')] : null,
               tab === 'rejected' ? act('verify', 'primary') : null,
@@ -1988,6 +2035,7 @@
   async function leaveOrSignOut() {
     if (S.me && S.me.isDemo) {
       const r = await api('POST', '/api/demo/leave', {});
+      try { localStorage.removeItem('pa_me'); } catch { /* ignore */ }
       location.href = r && r.restored ? '/app#/' : '/';
       return;
     }
@@ -2085,16 +2133,31 @@
   }
 
   // ---------- boot ----------
+  // A returning person sees their screen at once, drawn from what this phone saved, while the session is
+  // checked alongside: on a slow network that saves a whole round trip before anything useful shows.
   async function boot() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('pa_me') || 'null'); } catch { /* ignore */ }
+    const sig = () => JSON.stringify([S.me && [S.me.id, S.me.isDemo, S.me.demoRole, S.me.lang, S.me.isAdmin, S.me.name, S.me.city], S.orgs.map((o) => [o.id, o.role, o.status, o.acceptsCooked])]);
+    let drawn = null;
+    if (saved && saved.user && S.online) {
+      S.me = saved.user;
+      S.orgs = saved.orgs || [];
+      if (S.me.lang && S.me.lang !== PA.getLang()) PA.setLang(S.me.lang);
+      renderShell();
+      route();
+      drawn = sig();
+    }
     try { await loadMe(); } catch (err) {
       S.me = null;
+      S.orgs = [];
+      drawn = null;
       if (err.status === 0) {
         S.online = false;
-        try { const saved = JSON.parse(localStorage.getItem('pa_me') || 'null'); if (saved && saved.user) { S.me = saved.user; S.orgs = saved.orgs || []; } } catch { /* ignore */ }
+        if (saved && saved.user) { S.me = saved.user; S.orgs = saved.orgs || []; }
       }
     }
-    renderShell();
-    route();
+    if (drawn === null || sig() !== drawn) { renderShell(); route(); } else paintBell();
     connectLive();
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').then(() => pushResync()).catch(() => {});
   }
